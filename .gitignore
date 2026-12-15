@@ -1,0 +1,6 @@
+vendor/pdfjs-dist.tgz
+__pycache__/
+*.pyc
+.cf-chrome-profile-test/
+.DS_Store
+Thumbs.db

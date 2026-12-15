@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ClauseFinder — Offline Engineering Spec &amp; Contract Search</title>
+  <style>{{CSS}}</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="btn btn-sm" id="toggleSidebarBtn" title="Show or hide left sidebar">&#9776; Sidebar</button>
+      <div class="brand">
+        <span class="brand-icon">CF</span>
+        <span>ClauseFinder</span>
+      </div>
+      <span class="offline-pill" title="100% client-side offline application — zero server or network dependencies">
+        ● Offline Self-Contained
+      </span>
+      <span class="project-stats-pill" id="projectStatsPill">0 docs · 0 pages · 0 clauses</span>
+    </div>
+    <div class="topbar-actions">
+      <div class="font-size-group" title="Adjust reading font size">
+        <button type="button" class="btn btn-sm" id="fontDecBtn">A-</button>
+        <button type="button" class="btn btn-sm" id="fontIncBtn">A+</button>
+      </div>
+      <button type="button" class="btn btn-sm" id="openOllamaBtn" title="Configure optional local offline Ollama AI for Q&amp;A">
+        Local AI: <span id="ollamaStatusText">Off</span>
+      </button>
+      <button type="button" class="btn btn-sm" id="openSynonymsBtn">Synonyms Dictionary</button>
+      <button type="button" class="btn btn-sm" id="openPinnedBtn" title="Open Pre-Bid Query &amp; Compliance Review Worksheet">
+        Pinned <span class="badge-count" id="pinnedCountBadge">0</span>
+      </button>
+      <button type="button" class="btn btn-sm btn-primary" id="openExportBtn">Export Report</button>
+    </div>
+  </header>
+
+  <div class="app-shell" id="appShell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <!-- Multi-PDF Uploader -->
+      <section class="sidebar-section">
+        <div class="sidebar-section-header">
+          <span class="sidebar-title">Upload Specifications (PDF)</span>
+        </div>
+        <div class="dropzone" id="pdfDropzone" tabindex="0" role="button" aria-label="Drop PDF files here or click to browse">
+          <div class="dropzone-title">Drop PDFs here or click to browse</div>
+          <div class="dropzone-sub">Multi-file supported · Parsed locally &amp; saved to IndexedDB</div>
+          <input type="file" id="pdfFileInput" accept=".pdf,application/pdf" multiple hidden>
+        </div>
+        <div class="progress-box" id="parseProgressBox">
+          <div class="progress-label">
+            <span id="parseProgressText">Parsing PDF...</span>
+            <span id="parseProgressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="parseProgressFill"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Uploaded Documents Filter -->
+      <section class="sidebar-section">
+        <div class="sidebar-section-header">
+          <span class="sidebar-title">Documents Filter</span>
+          <button type="button" class="btn btn-sm" id="toggleAllDocsBtn" style="padding:2px 7px;font-size:11px;">All On</button>
+        </div>
+        <div class="doc-list" id="docList">
+          <div style="font-size:12px;color:var(--text-muted);">No PDFs indexed in this project yet.</div>
+        </div>
+      </section>
+
+      <!-- Expandable Clause Table of Contents & Cited Standards Index -->
+      <section class="sidebar-section toc-section">
+        <div class="sidebar-section-header" style="margin-bottom:8px;">
+          <div class="mode-tabs" id="sidebarBrowseTabs" style="width:100%;">
+            <button type="button" class="mode-tab active" data-browse="toc" style="flex:1;font-size:11.5px;padding:4px 6px;">Clause TOC (<span id="tocCountLabel">0</span>)</button>
+            <button type="button" class="mode-tab" data-browse="standards" style="flex:1;font-size:11.5px;padding:4px 6px;">Standards (<span id="standardsCountLabel">0</span>)</button>
+          </div>
+        </div>
+        <input type="text" class="toc-filter-input" id="tocFilterInput" placeholder="Filter clauses or standard codes...">
+        <div class="toc-tree" id="tocTree">
+          <div style="font-size:12px;color:var(--text-muted);">Upload a PDF to browse extracted clauses.</div>
+        </div>
+        <div class="standards-list" id="standardsList" style="display:none;"></div>
+      </section>
+    </aside>
+
+    <!-- Main Search & Results Area -->
+    <main class="main-content">
+      <section class="search-panel">
+        <div class="search-bar-wrap">
+          <span class="search-icon" aria-hidden="true">&#128269;</span>
+          <input
+            type="text"
+            class="search-input"
+            id="searchInput"
+            placeholder="Search clauses, codes (IS 800, 4.2.1), or topics (Types of Doors &amp; Windows, Finishing Schedule)..."
+            autocomplete="off"
+          >
+          <button type="button" class="btn btn-sm" id="clearSearchBtn" style="display:none;">Clear</button>
+          <span class="kbd-hint" title="Focus search with / or Ctrl+K">/ or Ctrl+K</span>
+          <button type="button" class="btn btn-primary btn-sm" id="searchBtn">Search</button>
+          <button type="button" class="btn btn-accent-soft btn-sm" id="generateQueryReportBtn" title="Search documents and generate structured tables &amp; summary for this query">
+            Generate Table &amp; Summary
+          </button>
+        </div>
+
+        <div class="search-controls-row">
+          <div class="mode-tabs" role="tablist" aria-label="Search Mode">
+            <button type="button" class="mode-tab active" data-mode="smart" role="tab" aria-selected="true">Smart Synonyms + BM25</button>
+            <button type="button" class="mode-tab" data-mode="qa" role="tab" aria-selected="false">Ask Question (Q&amp;A)</button>
+            <button type="button" class="mode-tab" data-mode="exact" role="tab" aria-selected="false">Exact Phrase</button>
+            <button type="button" class="mode-tab" data-mode="clause" role="tab" aria-selected="false">Clause Number Only</button>
+          </div>
+        </div>
+
+        <div class="synonym-banner" id="synonymBanner"></div>
+      </section>
+
+      <section class="results-area" id="resultsArea">
+        <div class="results-toolbar" id="resultsToolbar" style="display:none;">
+          <div class="results-toolbar-left">
+            <div class="results-meta" id="resultsMeta"></div>
+            <div class="passage-nav" id="passageNav" style="display:none;">
+              <button type="button" class="btn btn-sm" id="prevPassageBtn" title="Go to previous matching passage">&#8593; Previous</button>
+              <span class="passage-nav-counter" id="passageNavCounter">1 / 1</span>
+              <button type="button" class="btn btn-sm" id="nextPassageBtn" title="Go to next matching passage">Next &#8595;</button>
+            </div>
+          </div>
+          <div class="results-toolbar-right">
+            <div class="legend-pills">
+              <span>Highlights:</span>
+              <span class="legend-swatch" style="background:var(--hl-direct-bg);color:var(--hl-direct-text);">Direct match</span>
+              <span class="legend-swatch" style="background:var(--hl-syn-bg);color:var(--hl-syn-text);">Synonym match</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="compareDocsBtn" title="Group and compare matching clauses side-by-side across uploaded PDFs">Compare Docs</button>
+            <select class="select-input" id="sortSelect" style="width:auto;padding:4px 8px;font-size:12px;">
+              <option value="page" selected>Sort: Page Sequence</option>
+              <option value="relevance">Sort: Relevance</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="qa-answer-panel" id="qaAnswerPanel" style="display:none;"></div>
+        <div class="results-list" id="resultsList"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-over Full Page Context Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="context-drawer" id="contextDrawer" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-title" id="drawerDocTitle">Document Context</div>
+        <div class="drawer-sub" id="drawerPageSubtitle">Page 1</div>
+      </div>
+      <div class="drawer-nav">
+        <button type="button" class="btn btn-sm" id="drawerPrevPageBtn">&larr; Prev Page</button>
+        <button type="button" class="btn btn-sm" id="drawerNextPageBtn">Next Page &rarr;</button>
+        <button type="button" class="btn btn-sm" id="drawerCloseBtn">Close</button>
+      </div>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <!-- Synonyms Dictionary Modal -->
+  <div class="modal-backdrop" id="synonymsModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="synonymsModalTitle">
+      <div class="modal-header">
+        <h3 id="synonymsModalTitle">Contract &amp; Engineering Synonym Dictionary</h3>
+        <button type="button" class="btn btn-sm" id="closeSynonymsModalBtn">Close</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin-top:0;font-size:12.5px;color:var(--text-secondary);">
+          Each row is a bidirectional synonym group (comma-separated terms or multi-word phrases). Searching any term in a group expands to all terms in that group when <strong>Smart Synonyms + BM25</strong> is active.
+        </p>
+        <div id="synonymsListContainer"></div>
+        <button type="button" class="btn btn-sm btn-accent-soft" id="addSynonymGroupBtn">+ Add Synonym Group</button>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-danger" id="resetSynonymsBtn">Reset Defaults</button>
+        <button type="button" class="btn btn-sm btn-primary" id="saveSynonymsBtn">Save Dictionary</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pinned Review Worksheet / Export Report Modal -->
+  <div class="modal-backdrop" id="exportModal">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+      <div class="modal-header">
+        <h3 id="exportModalTitle">Pre-Bid Review Worksheet &amp; Report Export</h3>
+        <button type="button" class="btn btn-sm" id="closeExportModalBtn">Close</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div class="mode-tabs" id="exportSourceTabs">
+            <button type="button" class="mode-tab active" data-source="pinned">Review Worksheet / Pinned (<span id="exportPinnedCount">0</span>)</button>
+            <button type="button" class="mode-tab" data-source="results">Current Search Results (<span id="exportResultsCount">0</span>)</button>
+          </div>
+          <button type="button" class="btn btn-sm btn-danger" id="clearPinnedBtn">Clear All Pinned</button>
+        </div>
+        <div id="exportPreviewList" style="display:flex;flex-direction:column;gap:10px;max-height:56vh;overflow-y:auto;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm" id="downloadCsvReportBtn">Download CSV (.csv)</button>
+        <button type="button" class="btn btn-sm btn-primary" id="downloadHtmlReportBtn">Download Printable Report (.html)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Query Summary & Extracted Tables Modal -->
+  <div class="modal-backdrop" id="queryReportModal">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="queryReportTitle">
+      <div class="modal-header">
+        <div>
+          <h3 id="queryReportTitle">Query Summary &amp; Extracted Tables</h3>
+          <div id="queryReportSubtitle" style="font-size:12px;color:var(--text-muted);margin-top:2px;"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <select class="select-input" id="reportScopeSelect" style="width:auto;padding:4px 8px;font-size:12px;">
+            <option value="10">Include: Top 10 Clauses</option>
+            <option value="25" selected>Include: Top 25 Clauses</option>
+            <option value="all">Include: All Matched Clauses</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="closeQueryReportBtn">Close</button>
+        </div>
+      </div>
+      <div class="modal-body" id="queryReportBody"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm" id="copyReportTextBtn">Copy Summary</button>
+        <button type="button" class="btn btn-sm" id="copyReportMatrixTsvBtn">Copy Matrix (Excel TSV)</button>
+        <button type="button" class="btn btn-sm" id="downloadQueryReportCsvBtn">Download CSV (.csv)</button>
+        <button type="button" class="btn btn-sm btn-primary" id="downloadQueryReportHtmlBtn">Download Printable Report (.html)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local Ollama AI Settings Modal -->
+  <div class="modal-backdrop" id="ollamaModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ollamaModalTitle">
+      <div class="modal-header">
+        <h3 id="ollamaModalTitle">Local Offline AI (Ollama) Settings</h3>
+        <button type="button" class="btn btn-sm" id="closeOllamaModalBtn">Close</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin-top:0;font-size:13px;color:var(--text-secondary);">
+          Optionally connect <strong>Ask Question (Q&amp;A)</strong> to a local <strong>Ollama</strong> instance on this PC (zero internet, zero data leaves your device). If Ollama is not running, ClauseFinder automatically falls back to built-in Pure-JS Extractive Q&amp;A.
+        </p>
+
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;">
+            <input type="checkbox" id="ollamaEnabledChk" style="accent-color:var(--accent);width:16px;height:16px;">
+            <span>Use Local Ollama AI to synthesize Q&amp;A answers</span>
+          </label>
+
+          <div>
+            <label for="ollamaEndpointInput" style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Ollama Local Endpoint URL</label>
+            <div style="display:flex;gap:8px;">
+              <input type="text" class="text-input" id="ollamaEndpointInput" value="http://127.0.0.1:11434" placeholder="http://127.0.0.1:11434">
+              <button type="button" class="btn btn-sm btn-accent-soft" id="testOllamaBtn">Test &amp; Load Models</button>
+            </div>
+            <div id="ollamaTestStatus" style="font-size:12px;margin-top:5px;color:var(--text-muted);"></div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <div>
+              <label for="ollamaModelSelect" style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Model</label>
+              <select class="select-input" id="ollamaModelSelect">
+                <option value="qwen2.5:3b">qwen2.5:3b (Recommended ~2 GB)</option>
+                <option value="qwen2.5:7b">qwen2.5:7b (~4.7 GB)</option>
+                <option value="llama3.2:3b">llama3.2:3b (~2.0 GB)</option>
+              </select>
+            </div>
+            <div>
+              <label for="ollamaTopKSelect" style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Retrieved Passages Sent to AI</label>
+              <select class="select-input" id="ollamaTopKSelect">
+                <option value="6">Top 6 Passages (Fastest)</option>
+                <option value="8" selected>Top 8 Passages (Balanced)</option>
+                <option value="12">Top 12 Passages (Deep)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="background:var(--bg-subtle);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;font-size:12px;color:var(--text-secondary);">
+            <strong>One-Time Windows Setup for <code>file://</code> Access:</strong>
+            <ol style="margin:6px 0 0;padding-left:18px;line-height:1.6;">
+              <li>Install Ollama: <code>winget install Ollama.Ollama</code></li>
+              <li>Pull a fast local model: <code>ollama pull qwen2.5:3b</code></li>
+              <li>Allow local HTML file access: <code>setx OLLAMA_ORIGINS "*"</code> (then restart Ollama from the system tray)</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-primary" id="saveOllamaBtn">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Bundled PDF.js UMD Legacy Build (No external CDN or worker fetch) -->
+  <script>{{PDFJS_LIB}}</script>
+  <script id="pdfjs-worker-src" type="text/plain">{{PDFJS_WORKER}}</script>
+  <script>{{APP_JS}}</script>
+</body>
+</html>
