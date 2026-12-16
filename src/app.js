@@ -161,6 +161,251 @@
   }
 
   /* =========================================================
+     3A. Offline Scanned-PDF OCR Engine (Tesseract.js + Preprocessor)
+     ========================================================= */
+  let ocrWorkerPromise = null;
+  let ocrWorkerBlobUrl = null;
+  let ocrProgressHandler = null;
+
+  function decodeBase64ToUint8(b64) {
+    const clean = (b64 || '').replace(/\s+/g, '');
+    const binStr = atob(clean);
+    const out = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) out[i] = binStr.charCodeAt(i);
+    return out;
+  }
+
+  async function gunzipUint8ToText(gzBytes) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('This browser lacks DecompressionStream support required for offline OCR.');
+    }
+    const stream = new Blob([gzBytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return await new Response(stream).text();
+  }
+
+  async function getOcrWorker() {
+    if (ocrWorkerPromise) return ocrWorkerPromise;
+    ocrWorkerPromise = (async () => {
+      if (typeof Tesseract === 'undefined') {
+        throw new Error('Offline OCR library is not available.');
+      }
+      const coreB64El = document.getElementById('tesseract-core-gz-b64');
+      const engB64El = document.getElementById('tesseract-eng-gz-b64');
+      const workerSrcEl = document.getElementById('tesseract-worker-src');
+      const engGzB64 = (engB64El ? engB64El.textContent : '').replace(/\s+/g, '');
+      const coreGzBytes = decodeBase64ToUint8(coreB64El ? coreB64El.textContent : '');
+      const coreJsText = await gunzipUint8ToText(coreGzBytes);
+      const workerJsText = workerSrcEl ? workerSrcEl.textContent : '';
+
+      const preamble = `
+const __CF_ENG_GZ_B64__ = ${JSON.stringify(engGzB64)};
+function __cfDecodeEngGz() {
+  const bin = atob(__CF_ENG_GZ_B64__);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+const __cfOrigFetch = self.fetch;
+self.fetch = async function(input, init) {
+  const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+  if (url.indexOf('eng.traineddata') !== -1) {
+    const bytes = __cfDecodeEngGz();
+    return new Response(bytes.buffer, { status: 200, headers: { 'Content-Type': 'application/gzip' } });
+  }
+  if (__cfOrigFetch) return __cfOrigFetch.apply(self, arguments);
+  throw new Error('Offline mode: blocked network fetch to ' + url);
+};
+globalThis.fetch = self.fetch;
+`;
+      const combinedWorker = `${preamble}\n${coreJsText}\nself.TesseractCore = typeof TesseractCore !== 'undefined' ? TesseractCore : self.TesseractCore;\n${workerJsText}`;
+      const blob = new Blob([combinedWorker], { type: 'application/javascript' });
+      ocrWorkerBlobUrl = URL.createObjectURL(blob);
+
+      return await new Promise((resolve, reject) => {
+        let settled = false;
+        Tesseract.createWorker('eng', 1, {
+          workerPath: ocrWorkerBlobUrl,
+          workerBlobURL: false,
+          langPath: 'offline-ocr',
+          cacheMethod: 'none',
+          gzip: true,
+          errorHandler: (err) => {
+            if (!settled) { settled = true; reject(new Error(String(err))); }
+          },
+          logger: (m) => {
+            if (ocrProgressHandler && m) ocrProgressHandler(m);
+          }
+        }).then((w) => {
+          if (!settled) { settled = true; resolve(w); }
+        }).catch((err) => {
+          if (!settled) { settled = true; reject(err); }
+        });
+      });
+    })();
+    try {
+      return await ocrWorkerPromise;
+    } catch (err) {
+      ocrWorkerPromise = null;
+      throw err;
+    }
+  }
+
+  function preprocessCanvasForOcr(canvas) {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const w = canvas.width;
+    const h = canvas.height;
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const total = w * h;
+    const lum = new Uint8ClampedArray(total);
+    const hist = new Uint32Array(256);
+
+    for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+      const y = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+      lum[p] = y;
+      if ((p & 7) === 0) hist[y]++;
+    }
+
+    let sampleTotal = 0;
+    for (let v = 0; v < 256; v++) sampleTotal += hist[v];
+    if (sampleTotal === 0) return false;
+
+    const findPercentile = (pct) => {
+      const target = sampleTotal * pct;
+      let acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= target) return v;
+      }
+      return 255;
+    };
+
+    const pDark = findPercentile(0.015);
+    const pLight = findPercentile(0.82);
+    if (pDark > 238 && (pLight - pDark) < 12) {
+      return false;
+    }
+
+    const blackPt = Math.min(115, pDark);
+    const whitePt = Math.max(blackPt + 30, Math.round(pLight * 0.93));
+    const span = whitePt - blackPt;
+
+    for (let p = 0; p < total; p++) {
+      const v = lum[p];
+      let stretched;
+      if (v <= blackPt) stretched = 0;
+      else if (v >= whitePt) stretched = 255;
+      else stretched = Math.round(((v - blackPt) * 255) / span);
+      lum[p] = stretched;
+    }
+
+    // Remove isolated 1px scan speckles while keeping all characters intact
+    for (let y = 1; y < h - 1; y++) {
+      const rowOff = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const idx = rowOff + x;
+        const val = lum[idx];
+        let out = val;
+        if (val < 180) {
+          let darkNeighbors = 0;
+          if (lum[idx - w - 1] < 210) darkNeighbors++;
+          if (lum[idx - w] < 210) darkNeighbors++;
+          if (lum[idx - w + 1] < 210) darkNeighbors++;
+          if (lum[idx - 1] < 210) darkNeighbors++;
+          if (lum[idx + 1] < 210) darkNeighbors++;
+          if (lum[idx + w - 1] < 210) darkNeighbors++;
+          if (lum[idx + w] < 210) darkNeighbors++;
+          if (lum[idx + w + 1] < 210) darkNeighbors++;
+          if (darkNeighbors === 0) out = 255;
+        }
+        const di = idx * 4;
+        data[di] = out;
+        data[di + 1] = out;
+        data[di + 2] = out;
+        data[di + 3] = 255;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return true;
+  }
+
+  async function ocrPdfPageToTextContent(page, baseViewport, pageNumber, totalPages, docName, onProgress) {
+    const pageWidth = baseViewport?.width || 595;
+    const pageHeight = baseViewport?.height || 842;
+    const renderScale = Math.min(2.6, Math.max(1.85, 2000 / Math.max(1, Math.max(pageWidth, pageHeight))));
+    const vp = page.getViewport({ scale: renderScale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const hasContent = preprocessCanvasForOcr(canvas);
+    if (!hasContent) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return { items: [] };
+    }
+
+    if (onProgress) onProgress(docName, pageNumber, totalPages, 'Loading Offline OCR...');
+    ocrProgressHandler = (m) => {
+      if (!onProgress || !m) return;
+      if (m.status === 'recognizing text') {
+        const pct = Math.round((m.progress || 0) * 100);
+        onProgress(docName, pageNumber, totalPages, `OCR ${pct}%`);
+      } else if (m.status) {
+        onProgress(docName, pageNumber, totalPages, m.status);
+      }
+    };
+
+    try {
+      const worker = await getOcrWorker();
+      const res = await worker.recognize(canvas, { rotateAuto: true }, { text: true, blocks: true });
+      const invScale = 1 / renderScale;
+      const items = [];
+      const blocks = Array.isArray(res?.data?.blocks) ? res.data.blocks : [];
+      for (const blk of blocks) {
+        for (const para of (blk.paragraphs || [])) {
+          for (const line of (para.lines || [])) {
+            for (const w of (line.words || [])) {
+              const txt = (w.text || '').trim();
+              if (!txt || !w.bbox) continue;
+              if (txt.length === 1 && (w.confidence || 0) < 35 && /^[,.'`~*·•\-]$/.test(txt)) continue;
+              if (line.words.length === 1 && txt.length === 1 && (w.confidence || 0) < 75 && /^[,.'`~*·•\-:;|\[\](){}!?]$/.test(txt)) continue;
+              const x = w.bbox.x0 * invScale;
+              const wPt = Math.max(2, (w.bbox.x1 - w.bbox.x0) * invScale);
+              const hPt = Math.max(6, (w.bbox.y1 - w.bbox.y0) * invScale);
+              const y = pageHeight - (w.bbox.y1 * invScale);
+              items.push({
+                str: txt,
+                width: wPt,
+                height: hPt,
+                transform: [hPt, 0, 0, hPt, x, y]
+              });
+            }
+          }
+        }
+      }
+
+      if (!items.length && res?.data?.text && res.data.text.trim()) {
+        const rawLines = res.data.text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        rawLines.forEach((ln, idx) => {
+          const y = Math.max(20, pageHeight - 40 - idx * 14);
+          items.push({ str: ln, width: ln.length * 5, height: 10, transform: [10, 0, 0, 10, 40, y] });
+        });
+      }
+      return { items };
+    } finally {
+      ocrProgressHandler = null;
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+
+  /* =========================================================
      4. IndexedDB Storage Layer
      ========================================================= */
   function openDatabase() {
@@ -588,11 +833,15 @@
       };
     }
 
-    // 7. Top-level numbered section heading: "1. GENERAL", "14. LIQUIDATED DAMAGES"
-    m = trimmed.match(/^(\d{1,2})\.\s+([A-Z][A-Z0-9\s,&/()\-–]{2,80})$/);
+    // 7. Top-level numbered section heading: "1. GENERAL", "14. LIQUIDATED DAMAGES", or short Title Case "1. The year in brief"
+    m = trimmed.match(/^(\d{1,2})\.\s+([A-Z][A-Za-z0-9\s,&/()\-–']{2,80})$/);
     if (m) {
       const rest = m[2].trim();
-      if (!/[.;]$/.test(rest) && !/^\d/.test(rest)) {
+      const isAllCaps = /^[A-Z0-9\s,&/()\-–']+$/.test(rest);
+      const wordCount = rest.split(/\s+/).length;
+      const hasSentenceVerb = /\b(?:shall|must|should|will|may|can|is|are|was|were|have|has|had|install|open|wait|check|verify)\b/i.test(rest);
+      const isShortTitle = rest.length <= 55 && wordCount <= 6 && !hasSentenceVerb;
+      if (!/[.;!?]$/.test(rest) && !/^\d/.test(rest) && (isAllCaps || isShortTitle)) {
         return {
           clauseNumber: m[1],
           displayPrefix: 'Clause',
@@ -625,14 +874,26 @@
     // Pass 1: Extract sorted lines + Y-coordinates across all pages to detect repeating headers/footers
     const rawPages = [];
     const marginPatternPages = new Map();
+    let ocrPagesCount = 0;
 
     for (let pageNumber = 1; pageNumber <= numPages; pageNumber++) {
-      if (onProgress) onProgress(docName, pageNumber, numPages);
+      if (onProgress) onProgress(docName, pageNumber, numPages, '');
       const page = await pdfDoc.getPage(pageNumber);
       const viewport = page.getViewport({ scale: 1.0 });
       const pageHeight = viewport?.height || 842;
       const textContent = await page.getTextContent();
-      const lineObjs = extractSortedLinesFromTextContent(textContent);
+      let lineObjs = extractSortedLinesFromTextContent(textContent);
+      const embeddedChars = lineObjs.reduce((acc, l) => acc + l.text.replace(/\s+/g, '').length, 0);
+
+      // Automatic Offline OCR fallback when page is a scanned image without embedded text
+      if (embeddedChars < 25) {
+        const ocrTextContent = await ocrPdfPageToTextContent(page, viewport, pageNumber, numPages, docName, onProgress);
+        const ocrLines = extractSortedLinesFromTextContent(ocrTextContent);
+        if (ocrLines.length > 0) {
+          lineObjs = ocrLines;
+          ocrPagesCount++;
+        }
+      }
 
       for (let idx = 0; idx < lineObjs.length; idx++) {
         const lo = lineObjs[idx];
@@ -744,6 +1005,7 @@
         size: file.size,
         pageCount: numPages,
         chunkCount: chunks.length,
+        ocrPagesCount,
         uploadedAt: new Date().toISOString(),
         enabled: true
       },
@@ -2293,46 +2555,64 @@
     const gaps = line.match(/\S\s{2,}\S/g);
     if (!gaps) return false;
     if (gaps.length >= 2) return true;
-    if (/\S\s{3,}\S/.test(line)) return true;
-    return /^[A-Z0-9][^\n]{0,40}\s{2,}/.test(line) && !/[a-z],\s+[a-z]/.test(line);
+    // Single gap: a clause/list prefix followed by prose sentence ("5.05.01.04  All liquid...") is prose, not a table row
+    const parts = line.split(/\s{2,}/);
+    if (parts.length === 2) {
+      const right = parts[1].trim();
+      if (matchClauseHeading(line) || LIST_OR_SUBCLAUSE_START_RE.test(line)) {
+        if (right.split(/\s+/).length >= 5 || line.length > 65) return false;
+      }
+      if (/\b(?:shall|must|should|will|is|are|was|were|be|the|and|of|to|in|for|with)\b/i.test(right) && right.length > 35) {
+        return false;
+      }
+    }
+    return line.length <= 72 && /\S\s{3,}\S/.test(line);
   }
 
   function reflowProseLines(text) {
     if (!text) return '';
     const lines = text.split('\n').map(l => l.trimEnd());
-    if (lines.length <= 1) return text.trim();
+    if (lines.length <= 1) {
+      const single = text.trim();
+      return isTabularDisplayLine(single) ? single : single.replace(/\s{2,}/g, ' ');
+    }
 
     const out = [];
     for (let i = 0; i < lines.length; i++) {
-      const curr = lines[i].trim();
-      if (!curr) {
+      const rawTrimmed = lines[i].trim();
+      if (!rawTrimmed) {
         if (out.length && out[out.length - 1] !== '') out.push('');
         continue;
       }
+      const isCurrTable = isTabularDisplayLine(rawTrimmed);
+      const curr = isCurrTable ? rawTrimmed : rawTrimmed.replace(/\s{2,}/g, ' ');
       if (out.length === 0 || out[out.length - 1] === '') {
         out.push(curr);
         continue;
       }
 
       const prevRaw = lines[i - 1].trim();
-      const prevEndsContinuation = /[,;]$/.test(prevRaw) ||
-        /\b(?:and|or|of|to|the|a|an|for|with|in|on|by|from|as|at|per|including|their|its)$/i.test(prevRaw);
+      const prevClean = isTabularDisplayLine(prevRaw) ? prevRaw : prevRaw.replace(/\s{2,}/g, ' ');
+      const prevEndsContinuation = /[,;]$/.test(prevClean) ||
+        /\b(?:and|or|of|to|the|a|an|for|with|in|on|by|from|as|at|per|including|their|its|be|all|such)$/i.test(prevClean);
+      const prevLooksLikeProseSentence = /\b(?:shall|must|should|will|may|can|is|are|was|were|have|has|had|been|being)\b/i.test(prevClean);
       const isPrevHeading = i - 1 === 0 &&
-        Boolean(matchClauseHeading(prevRaw)) &&
-        prevRaw.length <= 80 &&
-        !prevEndsContinuation;
+        Boolean(matchClauseHeading(prevClean)) &&
+        prevClean.length <= 65 &&
+        !prevLooksLikeProseSentence &&
+        !prevEndsContinuation &&
+        !/^[a-z]/.test(curr);
       const isPrevTable = isTabularDisplayLine(prevRaw);
-      const isCurrTable = isTabularDisplayLine(curr);
       const isCurrListOrHeading = LIST_OR_SUBCLAUSE_START_RE.test(curr) || Boolean(matchClauseHeading(curr));
-      const prevEndsSentence = /[.:;!?]$/.test(prevRaw);
-      const isPrevShortStandalone = prevRaw.length < 48 && !prevEndsContinuation && !/^[a-z]/.test(curr);
+      const prevEndsSentence = /[.:;!?]$/.test(prevClean);
+      const isPrevShortStandalone = prevClean.length < 48 && !prevEndsContinuation && !/^[a-z]/.test(curr);
 
       if (
         isPrevHeading ||
         isPrevTable ||
         isCurrTable ||
         isCurrListOrHeading ||
-        (prevEndsSentence && prevRaw.length < 58) ||
+        (prevEndsSentence && prevClean.length < 58) ||
         isPrevShortStandalone
       ) {
         out.push(curr);
@@ -3631,15 +3911,18 @@
     box.classList.add('active');
 
     let totalNewChunks = 0;
+    let totalOcrPages = 0;
     try {
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
         const file = files[fIdx];
-        const result = await parsePdfFile(file, proj.id, (name, page, total) => {
+        const result = await parsePdfFile(file, proj.id, (name, page, total, statusNote) => {
           const percent = Math.round((page / Math.max(1, total)) * 100);
-          txt.textContent = `[${fIdx + 1}/${files.length}] ${name} — Page ${page} / ${total}`;
+          const noteSuffix = statusNote ? ` (${statusNote})` : '';
+          txt.textContent = `[${fIdx + 1}/${files.length}] ${name} — Page ${page} / ${total}${noteSuffix}`;
           pct.textContent = `${percent}%`;
           fill.style.width = `${percent}%`;
         });
+        totalOcrPages += (result.docMeta.ocrPagesCount || 0);
         proj.docs.push(result.docMeta);
         proj.updatedAt = new Date().toISOString();
         await dbSaveChunksBatch(result.chunks);
@@ -3650,7 +3933,8 @@
       state.indexCache = null;
       renderAll();
       runCurrentSearch();
-      showToast(`Indexed ${files.length} PDF(s) · ${totalNewChunks} clause passages saved`);
+      const ocrNote = totalOcrPages > 0 ? ` (${totalOcrPages} scanned page${totalOcrPages === 1 ? '' : 's'} OCR'd)` : '';
+      showToast(`Indexed ${files.length} PDF(s)${ocrNote} · ${totalNewChunks} clause passages saved`);
     } catch (err) {
       console.error(err);
       alert(`PDF parsing error: ${err.message}`);

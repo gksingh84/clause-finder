@@ -42,7 +42,7 @@
         </div>
         <div class="dropzone" id="pdfDropzone" tabindex="0" role="button" aria-label="Drop PDF files here or click to browse">
           <div class="dropzone-title">Drop PDFs here or click to browse</div>
-          <div class="dropzone-sub">Multi-file supported · Parsed locally &amp; saved to IndexedDB</div>
+          <div class="dropzone-sub">Digital &amp; Scanned PDFs supported (100% Offline OCR) · Saved to IndexedDB</div>
           <input type="file" id="pdfFileInput" accept=".pdf,application/pdf" multiple hidden>
         </div>
         <div class="progress-box" id="parseProgressBox">
@@ -236,9 +236,13 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <!-- Bundled PDF.js UMD Legacy Build (No external CDN or worker fetch) -->
+  <!-- Bundled PDF.js & Tesseract.js Offline Builds (No external CDN or worker fetch) -->
   <script>{{PDFJS_LIB}}</script>
   <script id="pdfjs-worker-src" type="text/plain">{{PDFJS_WORKER}}</script>
+  <script>{{TESSERACT_LIB}}</script>
+  <script id="tesseract-worker-src" type="text/plain">{{TESSERACT_WORKER}}</script>
+  <script id="tesseract-core-gz-b64" type="text/plain">{{TESSERACT_CORE_GZ_B64}}</script>
+  <script id="tesseract-eng-gz-b64" type="text/plain">{{TESSERACT_ENG_GZ_B64}}</script>
   <script>{{APP_JS}}</script>
 </body>
 </html>

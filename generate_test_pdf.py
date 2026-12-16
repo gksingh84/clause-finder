@@ -340,7 +340,65 @@ def create_ntpc_header_test_pdf(out_path: Path) -> None:
     print(f"Generated {out_path} ({out_path.stat().st_size:,} bytes, {len(pages_data)} pages)")
 
 
+def create_scanned_image_pdf(out_path: Path) -> None:
+    """Create a 2-page image-only scanned PDF (zero embedded text, light paper noise + table)."""
+    src_doc = fitz.open()
+
+    # Page 1: Title-case headings + engineering requirements
+    p1 = src_doc.new_page(width=595, height=842)
+    p1.draw_rect(fitz.Rect(0, 0, 595, 842), color=None, fill=(0.94, 0.94, 0.94))
+    for i in range(45):
+        px = 20 + (i * 97) % 555
+        py = 25 + (i * 151) % 790
+        p1.draw_rect(fitz.Rect(px, py, px + 1.5, py + 1.5), color=None, fill=(0.45, 0.45, 0.45))
+    y = 74
+    p1.insert_text((50, y), "Larkspur Substation Maintenance Specification", fontsize=14, fontname="hebo")
+    y += 28
+    p1.insert_text((50, y), "1. Structural Design Basis", fontsize=12, fontname="hebo")
+    y += 20
+    for line in [
+        "All transformer foundations shall use M35 grade concrete conforming to IS 456.",
+        "Minimum clear cover to main reinforcement in oil pits shall be 50 mm.",
+        "Contractor shall inspect cable trench walls for waterproofing integrity.",
+    ]:
+        p1.insert_text((50, y), line, fontsize=11)
+        y += 18
+    p1.insert_text((480, 812), "Page 1 of 2", fontsize=9)
+
+    # Page 2: Numbered heading + schedule table
+    p2 = src_doc.new_page(width=595, height=842)
+    p2.draw_rect(fitz.Rect(0, 0, 595, 842), color=None, fill=(0.95, 0.95, 0.95))
+    y = 74
+    p2.insert_text((50, y), "2. Maintenance Schedule", fontsize=12, fontname="hebo")
+    y += 26
+    add_table(
+        p2,
+        x_cols=[54, 155, 295, 430],
+        y_start=y,
+        rows=[
+            ["Block", "Day", "Shutdown", "Maintenance Work"],
+            ["Block A", "Mon 12 Oct", "09:00 - 13:00", "Tank cleaning"],
+            ["Block B", "Tue 13 Oct", "10:00 - 14:00", "Pump inspection"],
+        ],
+    )
+    p2.insert_text((480, 812), "Page 2 of 2", fontsize=9)
+
+    # Rasterize pages to JPEG (zero text objects!) and assemble image-only PDF
+    img_doc = fitz.open()
+    for page in src_doc:
+        pix = page.get_pixmap(dpi=180)
+        img_bytes = pix.tobytes("jpeg", jpg_quality=88)
+        img_page = img_doc.new_page(width=page.rect.width, height=page.rect.height)
+        img_page.insert_image(img_page.rect, stream=img_bytes)
+    src_doc.close()
+
+    img_doc.save(out_path)
+    img_doc.close()
+    print(f"Generated {out_path} ({out_path.stat().st_size:,} bytes, 2 scanned image pages)")
+
+
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
     create_test_spec(root / "test_spec.pdf")
     create_ntpc_header_test_pdf(root / "test_ntpc_spec.pdf")
+    create_scanned_image_pdf(root / "test_scanned_spec.pdf")

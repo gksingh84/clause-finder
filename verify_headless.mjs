@@ -8,6 +8,7 @@ const ROOT = path.resolve('.');
 const HTML_URL = pathToFileURL(path.join(ROOT, 'ClauseFinder.html')).href;
 const TEST_PDF = path.join(ROOT, 'test_spec.pdf');
 const TEST_NTPC_PDF = path.join(ROOT, 'test_ntpc_spec.pdf');
+const TEST_SCANNED_PDF = path.join(ROOT, 'test_scanned_spec.pdf');
 const USER_DATA_DIR = path.join(ROOT, '.chrome_test_profile');
 
 const CHROME_CANDIDATES = [
@@ -588,14 +589,22 @@ try {
     document.getElementById('drawerCloseBtn').click();
     document.querySelector('#sidebarBrowseTabs [data-browse="toc"]').click();
 
-    // Ensure 5-segment clause 5.07.21.04.1 is never split into xref [5.07.21.04] + .1, and continuation lines reflow cleanly
+    // Ensure 5-segment clause 5.07.21.04.1 and double-space clause-prose lines (5.05.01.04..07) reflow cleanly without early breaks
     const reflowSample = window.__ClauseFinder.reflowProseLines(
       '5.07.21.04.1 Design of the vibration isolation system using steel helical springs and\\nviscous dampers to\\nsupport an R. C. C.  top deck supporting the coal crusher.'
+    );
+    const reflowDoubleSpaceClause = window.__ClauseFinder.reflowProseLines(
+      '5.05.01.04  All liquid retaining and conveying structures shall be designed by working stress method as\\ngiven in clause 4.5 of IS 3370(Part2):2009.'
+    );
+    const reflowDoubleSpaceShort = window.__ClauseFinder.reflowProseLines(
+      '5.05.01.07  Clear free board of at least 300 mm above design (total) water level shall be provided in all\\nliquid retaining / conveying structures.'
     );
     const linkifiedHeading = window.__ClauseFinder.linkifyCrossReferencesHtml(reflowSample, '', 'chk_none');
     return {
       stdCount, firstStdCode, stdSearchCount, xrefRef, drawerOpen, drawerSub,
       reflowLineCount: reflowSample.split('\\n').length,
+      reflowDoubleSpaceLines: reflowDoubleSpaceClause.split('\\n').length,
+      reflowDoubleSpaceShortLines: reflowDoubleSpaceShort.split('\\n').length,
       hasSplitHeadingLink: /class="xref-link"/.test(linkifiedHeading)
     };
   })()`);
@@ -606,6 +615,8 @@ try {
     !xrefAndStandardsCheck.xrefRef ||
     !xrefAndStandardsCheck.drawerOpen ||
     xrefAndStandardsCheck.reflowLineCount !== 1 ||
+    xrefAndStandardsCheck.reflowDoubleSpaceLines !== 1 ||
+    xrefAndStandardsCheck.reflowDoubleSpaceShortLines !== 1 ||
     xrefAndStandardsCheck.hasSplitHeadingLink
   ) {
     throw new Error('Standards & Cross-Refs (#4) check failed: ' + JSON.stringify(xrefAndStandardsCheck));
@@ -653,6 +664,66 @@ try {
     throw new Error('Removed UI check failed: ' + JSON.stringify(removedUiCheck));
   }
 
+  // Test Offline OCR on image-only scanned PDF (test_scanned_spec.pdf)
+  await cdp.eval(`(() => {
+    window.__cfLogs = [];
+    window.alert = (m) => window.__cfLogs.push('ALERT: ' + m);
+    const origErr = console.error;
+    console.error = (...a) => { window.__cfLogs.push('ERR: ' + a.map(String).join(' ')); origErr(...a); };
+  })()`);
+  const doc3 = await cdp.send('DOM.getDocument');
+  const inp3 = await cdp.send('DOM.querySelector', { nodeId: doc3.root.nodeId, selector: '#pdfFileInput' });
+  await cdp.send('DOM.setFileInputFiles', { nodeId: inp3.nodeId, files: [TEST_SCANNED_PDF] });
+  for (let i = 0; i < 60; i++) {
+    const status = await cdp.eval(`(() => {
+      const st = window.__ClauseFinder.getState();
+      const proj = st.projects.find(p => p.id === st.currentProjectId);
+      const docMeta = proj?.docs?.find(d => d.name === 'test_scanned_spec.pdf');
+      return {
+        done: Boolean(docMeta),
+        progress: document.getElementById('parseProgressText')?.textContent || '',
+        logs: window.__cfLogs || []
+      };
+    })()`);
+    if (status.done) break;
+    if (status.logs.length > 0 || i === 59) {
+      console.log('Scanned PDF progress/logs:', status);
+      if (status.logs.length > 0) break;
+    }
+    await sleep(500);
+  }
+  const scannedCheck = await cdp.eval(`(() => {
+    const st = window.__ClauseFinder.getState();
+    const proj = st.projects.find(p => p.id === st.currentProjectId);
+    const docMeta = proj?.docs?.find(d => d.name === 'test_scanned_spec.pdf');
+    const scChunks = st.chunks.filter(c => c.doc_name === 'test_scanned_spec.pdf');
+    document.getElementById('searchInput').value = 'waterproofing';
+    document.getElementById('searchBtn').click();
+    const hitCount = st.lastResults.length;
+    const hitText = st.lastResults[0]?.chunk?.text || '';
+    document.getElementById('searchInput').value = 'cleaning';
+    document.getElementById('searchBtn').click();
+    const tblHitText = st.lastResults[0]?.chunk?.text || '';
+    return {
+      ocrPagesCount: docMeta?.ocrPagesCount || 0,
+      chunkCount: scChunks.length,
+      clauses: scChunks.map(c => c.clause_number),
+      hitCount,
+      hitText,
+      tblHitText
+    };
+  })()`);
+  console.log('Scanned PDF Offline OCR check:', scannedCheck);
+  if (
+    scannedCheck.ocrPagesCount !== 2 ||
+    scannedCheck.chunkCount < 2 ||
+    scannedCheck.hitCount < 1 ||
+    !/transformer|M35|456/i.test(scannedCheck.hitText) ||
+    !/Block|cleaning/i.test(scannedCheck.tblHitText)
+  ) {
+    throw new Error('Scanned PDF Offline OCR check failed: ' + JSON.stringify(scannedCheck));
+  }
+
   // Reload page and confirm IndexedDB persisted chunks, fontSize, and pinnedNotes without re-uploading!
   await cdp.send('Page.reload');
   await sleep(700);
@@ -671,7 +742,7 @@ try {
     }
     return { chunks: 0, fontSize: 0, pinnedNotesCount: 0 };
   })()`);
-  const expectedTotal = chunks.length + ntpcCheck.chunkCount;
+  const expectedTotal = chunks.length + ntpcCheck.chunkCount + scannedCheck.chunkCount;
   console.log(`After page reload over file://, IndexedDB restored ${persistedState.chunks} chunks (expected ${expectedTotal}), fontSize=${persistedState.fontSize}, pinnedNotes=${persistedState.pinnedNotesCount}.`);
   if (persistedState.chunks !== expectedTotal || persistedState.fontSize !== 14.75 || persistedState.pinnedNotesCount < 1) {
     throw new Error(`IndexedDB persistence mismatch: expected ${expectedTotal} chunks, fontSize=14.75, pinnedNotes>=1; got ${JSON.stringify(persistedState)}`);
