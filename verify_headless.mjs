@@ -408,104 +408,14 @@ try {
   }
   await cdp.eval(`document.querySelector('[data-mode="smart"]').click()`);
 
-  // Test Optional Local Ollama RAG Integration (using local mock Ollama server) + Automatic Path A Fallback
-  const mockOllama = http.createServer((req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-    if (req.url === '/api/tags') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ models: [{ name: 'qwen2.5:3b' }, { name: 'llama3.2:3b' }] }));
-      return;
-    }
-    if (req.url === '/api/chat' && req.method === 'POST') {
-      let body = '';
-      req.on('data', (d) => { body += d; });
-      req.on('end', () => {
-        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
-        res.write(JSON.stringify({ message: { content: '**Minimum web thickness** for plate girders is **12 mm** ' }, done: false }) + '\n');
-        res.write(JSON.stringify({ message: { content: '[test_spec.pdf | Section 5.1 | Page 5].' }, done: true }) + '\n');
-        res.end();
-      });
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-  await new Promise((resolve) => mockOllama.listen(0, '127.0.0.1', resolve));
-  const mockPort = mockOllama.address().port;
-
-  try {
-    const ollamaCheck = await cdp.eval(`(async () => {
-      document.getElementById('openOllamaBtn').click();
-      document.getElementById('ollamaEnabledChk').checked = true;
-      document.getElementById('ollamaEndpointInput').value = 'http://127.0.0.1:${mockPort}';
-      document.getElementById('testOllamaBtn').click();
-      for (let i = 0; i < 20; i++) {
-        if (document.getElementById('ollamaTestStatus').textContent.includes('Connected!')) break;
-        await new Promise(r => setTimeout(r, 100));
-      }
-      const statusText = document.getElementById('ollamaTestStatus').textContent;
-      document.getElementById('saveOllamaBtn').click();
-      await new Promise(r => setTimeout(r, 100));
-
-      document.querySelector('[data-mode="qa"]').click();
-      document.getElementById('searchInput').value = 'What is the minimum thickness of web for plate girders?';
-      document.getElementById('searchBtn').click();
-
-      for (let i = 0; i < 30; i++) {
-        if (window.__ClauseFinder.getState().ollamaState.status === 'done') break;
-        await new Promise(r => setTimeout(r, 100));
-      }
-      const st = window.__ClauseFinder.getState();
-      const promptInfo = window.__ClauseFinder.buildGroundedAiPrompt('What is the minimum thickness of web for plate girders?', 6);
-      return {
-        statusText,
-        ollamaStatus: st.ollamaState.status,
-        hasCitationChip: Boolean(document.querySelector('.qa-ollama-box .cite-chip')),
-        ollamaText: document.querySelector('.qa-ollama-box')?.innerText || '',
-        promptIncludesPage5: promptInfo.prompt.includes('Page 5')
-      };
-    })()`);
-    console.log('Local Ollama RAG check:', ollamaCheck);
-    if (!ollamaCheck.statusText.includes('Connected!') || ollamaCheck.ollamaStatus !== 'done' || !ollamaCheck.hasCitationChip || !ollamaCheck.promptIncludesPage5) {
-      throw new Error('Ollama RAG check failed: ' + JSON.stringify(ollamaCheck));
-    }
-  } finally {
-    mockOllama.close();
-  }
-
-  // Now verify graceful fallback to Path A when Ollama server is stopped
-  const fallbackCheck = await cdp.eval(`(async () => {
-    document.getElementById('searchInput').value = 'What is the maximum liquidated damages?';
-    document.getElementById('searchBtn').click();
-    for (let i = 0; i < 40; i++) {
-      const s = window.__ClauseFinder.getState().ollamaState.status;
-      if (s === 'error' || s === 'done') break;
-      await new Promise(r => setTimeout(r, 100));
-    }
-    const panelText = document.getElementById('qaAnswerPanel').innerText;
-    const ollamaStatus = window.__ClauseFinder.getState().ollamaState.status;
-    const hasFallbackBanner = Boolean(document.querySelector('.qa-ollama-warn'));
-    // Disable Ollama again so state stays clean
-    document.getElementById('openOllamaBtn').click();
-    document.getElementById('ollamaEnabledChk').checked = false;
-    document.getElementById('saveOllamaBtn').click();
-    document.querySelector('[data-mode="smart"]').click();
-    return {
-      ollamaStatus,
-      hasFallbackBanner,
-      stillShowsPathAAnswer: panelText.includes('10% (ten percent)')
-    };
-  })()`);
-  console.log('Ollama offline fallback check:', fallbackCheck);
-  if (fallbackCheck.ollamaStatus !== 'error' || !fallbackCheck.hasFallbackBanner || !fallbackCheck.stillShowsPathAAnswer) {
-    throw new Error('Ollama fallback check failed: ' + JSON.stringify(fallbackCheck));
+  // Confirm Local Offline AI (Ollama) button & modal are removed
+  const ollamaRemovedCheck = await cdp.eval(`({
+    hasOpenOllamaBtn: Boolean(document.getElementById('openOllamaBtn')),
+    hasOllamaModal: Boolean(document.getElementById('ollamaModal'))
+  })`);
+  console.log('Ollama UI removed check:', ollamaRemovedCheck);
+  if (ollamaRemovedCheck.hasOpenOllamaBtn || ollamaRemovedCheck.hasOllamaModal) {
+    throw new Error('Ollama UI still present: ' + JSON.stringify(ollamaRemovedCheck));
   }
 
   // Re-run a positive search, then test "View Full Page Context" drawer, Pinning, and IndexedDB persistence
@@ -536,7 +446,7 @@ try {
   await cdp.send('DOM.setFileInputFiles', { nodeId: inp2.nodeId, files: [TEST_NTPC_PDF] });
   for (let i = 0; i < 40; i++) {
     const cnt = await cdp.eval(`window.__ClauseFinder.getState().chunks.filter(c => c.doc_name === 'test_ntpc_spec.pdf').length`);
-    if (cnt >= 3) break;
+    if (cnt >= 5) break;
     await sleep(200);
   }
   const ntpcCheck = await cdp.eval(`(() => {
@@ -545,20 +455,41 @@ try {
     document.getElementById('searchInput').value = 'E350';
     document.getElementById('searchBtn').click();
     const badges = Array.from(document.querySelectorAll('.verified-badge')).map(b => b.innerText);
+
+    // Also verify cached IndexedDB legacy cleanup strips the 2-line bottom footer even if chunk already has footer_page=''
+    const cleanedLegacy = window.__ClauseFinder.cleanupLegacyChunksInMemory([
+      {
+        chunk_id: 'leg_1',
+        doc_id: 'doc_leg',
+        doc_name: 'legacy.pdf',
+        page_number: 1,
+        footer_page: '',
+        clause_number: '10.04.03',
+        clause_title: 'Anchor Bolts',
+        order_index: 1,
+        text: 'Anchor bolts shall be Grade E250.\\nEPC PACKAGE FOR  TECHNICAL SPECIFICATION  SUB-SECTION-D-01  PAGE\\nPATRATU SUPER THERMAL POWER  SECTION-VI, PART-B  CIVIL WORKS  15 OF 340'
+      }
+    ]);
+
     return {
       chunkCount: ntpcChunks.length,
       footerPages: ntpcChunks.map(c => c.footer_page),
-      hasBoilerplate: ntpcChunks.some(c => /PATRATU|BID DOC NO|EPC PACKAGE/i.test(c.text)),
+      hasBoilerplate: ntpcChunks.some(c => /PATRATU|BID DOC NO|EPC PACKAGE|SUB-SECTION-D-|15 OF 340/i.test(c.text)),
       clauses: ntpcChunks.map(c => c.clause_number),
-      badges
+      badges,
+      legacyCleanedText: cleanedLegacy[0]?.text || '',
+      legacyFooterPage: cleanedLegacy[0]?.footer_page || ''
     };
   })()`);
   console.log('NTPC header/footer cleanup check:', ntpcCheck);
   if (
     ntpcCheck.hasBoilerplate ||
     !ntpcCheck.footerPages.includes('179 of 340') ||
+    !ntpcCheck.footerPages.includes('15 of 340') ||
     !ntpcCheck.clauses.includes('10.04.01') ||
-    !ntpcCheck.badges.some(b => b.includes('Page 180 of 340'))
+    !ntpcCheck.badges.some(b => b.includes('Page 180 of 340')) ||
+    /EPC PACKAGE|PATRATU|15 OF 340/i.test(ntpcCheck.legacyCleanedText) ||
+    ntpcCheck.legacyFooterPage !== '15 of 340'
   ) {
     throw new Error('NTPC header/footer check failed: ' + JSON.stringify(ntpcCheck));
   }
@@ -656,10 +587,27 @@ try {
     const drawerSub = document.getElementById('drawerPageSubtitle').textContent;
     document.getElementById('drawerCloseBtn').click();
     document.querySelector('#sidebarBrowseTabs [data-browse="toc"]').click();
-    return { stdCount, firstStdCode, stdSearchCount, xrefRef, drawerOpen, drawerSub };
+
+    // Ensure 5-segment clause 5.07.21.04.1 is never split into xref [5.07.21.04] + .1, and continuation lines reflow cleanly
+    const reflowSample = window.__ClauseFinder.reflowProseLines(
+      '5.07.21.04.1 Design of the vibration isolation system using steel helical springs and\\nviscous dampers to\\nsupport an R. C. C.  top deck supporting the coal crusher.'
+    );
+    const linkifiedHeading = window.__ClauseFinder.linkifyCrossReferencesHtml(reflowSample, '', 'chk_none');
+    return {
+      stdCount, firstStdCode, stdSearchCount, xrefRef, drawerOpen, drawerSub,
+      reflowLineCount: reflowSample.split('\\n').length,
+      hasSplitHeadingLink: /class="xref-link"/.test(linkifiedHeading)
+    };
   })()`);
   console.log('Standards & Cross-Refs (#4) check:', xrefAndStandardsCheck);
-  if (xrefAndStandardsCheck.stdCount < 3 || xrefAndStandardsCheck.stdSearchCount < 1 || !xrefAndStandardsCheck.xrefRef || !xrefAndStandardsCheck.drawerOpen) {
+  if (
+    xrefAndStandardsCheck.stdCount < 3 ||
+    xrefAndStandardsCheck.stdSearchCount < 1 ||
+    !xrefAndStandardsCheck.xrefRef ||
+    !xrefAndStandardsCheck.drawerOpen ||
+    xrefAndStandardsCheck.reflowLineCount !== 1 ||
+    xrefAndStandardsCheck.hasSplitHeadingLink
+  ) {
     throw new Error('Standards & Cross-Refs (#4) check failed: ' + JSON.stringify(xrefAndStandardsCheck));
   }
 
@@ -692,15 +640,16 @@ try {
     throw new Error('Pre-Bid Worksheet (#2) check failed: ' + JSON.stringify(worksheetCheck));
   }
 
-  // Confirm Project Workspace & Audit Checklist UI elements are removed
+  // Confirm Project Workspace, Audit Checklist & Score pill UI elements are removed
   const removedUiCheck = await cdp.eval(`({
     hasOpenAuditBtn: Boolean(document.getElementById('openAuditBtn')),
     hasAuditModal: Boolean(document.getElementById('auditModal')),
     hasProjectSelect: Boolean(document.getElementById('projectSelect')),
-    hasNewProjectBtn: Boolean(document.getElementById('newProjectBtn'))
+    hasNewProjectBtn: Boolean(document.getElementById('newProjectBtn')),
+    hasScorePill: Boolean(document.querySelector('.score-pill'))
   })`);
   console.log('Removed UI check:', removedUiCheck);
-  if (removedUiCheck.hasOpenAuditBtn || removedUiCheck.hasAuditModal || removedUiCheck.hasProjectSelect || removedUiCheck.hasNewProjectBtn) {
+  if (removedUiCheck.hasOpenAuditBtn || removedUiCheck.hasAuditModal || removedUiCheck.hasProjectSelect || removedUiCheck.hasNewProjectBtn || removedUiCheck.hasScorePill) {
     throw new Error('Removed UI check failed: ' + JSON.stringify(removedUiCheck));
   }
 

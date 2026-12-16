@@ -304,34 +304,40 @@ def create_test_spec(out_path: Path) -> None:
 
 
 def create_ntpc_header_test_pdf(out_path: Path) -> None:
-    """Create a 3-page PDF with multi-line EPC/NTPC running header/footer blocks."""
+    """Create a 5-page PDF with multi-line EPC/NTPC running headers and bottom footers across sub-sections."""
     doc = fitz.open()
-    footer_pages = ["179 OF 340", "180 OF 340", "181 OF 340"]
-    clauses = [
-        ("10.04.00 Structural Steel", "Structural steel (including embedded steel) shall be straight, sound, and free from defects."),
-        ("10.04.01 Mild Steel", "Rolled sections and plates shall be of grade designation E350 conforming to IS 2062."),
-        ("10.04.02 Medium and High Tensile Steel", "Plates beyond 12mm thickness and up to 40mm thickness shall be normalized rolled."),
+    pages_data = [
+        ("179 OF 340", "SUB-SECTION-D-01", "10.04.00 Structural Steel", "Structural steel (including embedded steel) shall be straight, sound, and free from defects.", "header"),
+        ("180 OF 340", "SUB-SECTION-D-01", "10.04.01 Mild Steel", "Rolled sections and plates shall be of grade designation E350 conforming to IS 2062.", "header"),
+        ("181 OF 340", "SUB-SECTION-D-01", "10.04.02 Medium and High Tensile Steel", "Plates beyond 12mm thickness and up to 40mm thickness shall be normalized rolled.", "header"),
+        ("15 OF 340", "SUB-SECTION-D-01", "10.04.03 Foundation Anchor Bolts", "Anchor bolts for column bases shall use Grade E250 steel with double lock nuts.", "bottom_footer"),
+        ("16 OF 340", "SUB-SECTION-D-02", "10.04.04 High Strength Friction Grip Bolts", "HSFG bolts of property class 8.8 or 10.9 shall comply with IS 3757 and IS 4000.", "bottom_footer"),
     ]
-    for idx, (heading, body) in enumerate(clauses):
+    for footer_pg, subsec, heading, body, layout in pages_data:
         p = doc.new_page(width=595, height=842)
-        # Multi-line top running header block (matches user's 5-line EPC block)
-        p.insert_text((50, 42), "EPC PACKAGE FOR", fontsize=8.5, fontname="hebo")
-        p.insert_text((320, 42), "TECHNICAL SPECIFICATION", fontsize=8.5, fontname="hebo")
-        p.insert_text((50, 54), "SUB-SECTION-D-01", fontsize=8.5)
-        p.insert_text((320, 54), "PAGE", fontsize=8.5)
-        p.insert_text((50, 66), "PATRATU SUPER THERMAL POWER", fontsize=8.5)
-        p.insert_text((320, 66), "SECTION-VI, PART-B", fontsize=8.5)
-        p.insert_text((50, 78), "CIVIL WORKS", fontsize=8.5)
-        p.insert_text((320, 78), footer_pages[idx], fontsize=8.5, fontname="hebo")
-        p.insert_text((50, 90), "STATION EXPANSION PHASE-I (3X 800MW)", fontsize=8.5)
-        p.insert_text((320, 90), "BID DOC NO. CS--9585-001-2", fontsize=8.5)
-
-        p.insert_text((50, 150), heading, fontsize=11, fontname="hebo")
-        p.insert_text((50, 172), body, fontsize=10)
+        if layout == "header":
+            p.insert_text((50, 42), "EPC PACKAGE FOR", fontsize=8.5, fontname="hebo")
+            p.insert_text((320, 42), "TECHNICAL SPECIFICATION", fontsize=8.5, fontname="hebo")
+            p.insert_text((50, 54), subsec, fontsize=8.5)
+            p.insert_text((320, 54), "PAGE", fontsize=8.5)
+            p.insert_text((50, 66), "PATRATU SUPER THERMAL POWER", fontsize=8.5)
+            p.insert_text((320, 66), "SECTION-VI, PART-B", fontsize=8.5)
+            p.insert_text((50, 78), "CIVIL WORKS", fontsize=8.5)
+            p.insert_text((320, 78), footer_pg, fontsize=8.5, fontname="hebo")
+            p.insert_text((50, 90), "STATION EXPANSION PHASE-I (3X 800MW)", fontsize=8.5)
+            p.insert_text((320, 90), "BID DOC NO. CS--9585-001-2", fontsize=8.5)
+            p.insert_text((50, 150), heading, fontsize=11, fontname="hebo")
+            p.insert_text((50, 172), body, fontsize=10)
+        else:
+            p.insert_text((50, 72), heading, fontsize=11, fontname="hebo")
+            p.insert_text((50, 96), body, fontsize=10)
+            # Exact horizontal bottom footer reported by user (same Y across columns)
+            p.insert_text((50, 780), f"EPC PACKAGE FOR  TECHNICAL SPECIFICATION  {subsec}  PAGE", fontsize=8)
+            p.insert_text((50, 794), f"PATRATU SUPER THERMAL POWER  SECTION-VI, PART-B  CIVIL WORKS  {footer_pg}", fontsize=8)
 
     doc.save(out_path)
     doc.close()
-    print(f"Generated {out_path} ({out_path.stat().st_size:,} bytes, 3 pages)")
+    print(f"Generated {out_path} ({out_path.stat().st_size:,} bytes, {len(pages_data)} pages)")
 
 
 if __name__ == "__main__":

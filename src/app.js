@@ -65,14 +65,6 @@
     passageFontSize: 13.75,
     sidebarBrowseTab: 'toc', // 'toc' | 'standards'
     compareDocs: false,
-    ollamaConfig: {
-      enabled: false,
-      endpoint: 'http://127.0.0.1:11434',
-      model: 'qwen2.5:3b',
-      topK: 8
-    },
-    ollamaAbortController: null,
-    ollamaState: { status: 'idle', text: '', error: '', model: '', elapsedMs: 0 },
     indexCache: null
   };
 
@@ -395,7 +387,7 @@
           const gap = item.x - prevEndX;
           const trimmedLen = s.trim().length || 1;
           const charW = item.width > 0 ? item.width / trimmedLen : (line.avgHeight * 0.5);
-          const wideGap = Math.max(10, charW * 2.2);
+          const wideGap = Math.max(14, charW * 3.2);
           const spaceGap = Math.max(1.5, charW * 0.22);
           if (gap > wideGap) {
             text = text.replace(/ +$/, '') + '  ' + s.trimStart();
@@ -421,6 +413,24 @@
       .replace(/\d+/g, '#')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  const EXPLICIT_PAGE_LABEL_RE = /(?:^|\s)(?:page\s*[:#.\-]?\s*)?\d{1,5}\s*(?:of|\/)\s*\d{1,5}\s*$/i;
+  const STANDALONE_PAGE_RE = /^Page\s+\d+(?:\s+of\s+\d+)?$/i;
+
+  function isExplicitMarginPattern(pat) {
+    return /(?:bid\s+doc(?:ument)?\.?\s*no|(?:^|\s)(?:page\s+)?#\s+(?:of|\/)\s+#(?:\s|$))/i.test(pat || '');
+  }
+
+  function isExplicitHeaderFooterLine(line) {
+    const t = (line || '').trim();
+    if (!t) return false;
+    if (STANDALONE_PAGE_RE.test(t)) return true;
+    if (EXPLICIT_PAGE_LABEL_RE.test(t)) return true;
+    if (/\bBID\s+DOC(?:UMENT)?\.?\s*NO\.?\b/i.test(t) && t.length <= 150) return true;
+    if (/\bEPC\s+PACKAGE\b.*\bPAGE\s*$/i.test(t) && t.length <= 150) return true;
+    if (/\bTECHNICAL\s+SPECIFICATION\b.*\b(?:SUB-?SECTION|SECTION)\b.*\bPAGE\s*$/i.test(t) && t.length <= 150) return true;
+    return false;
   }
 
   function extractFooterPageLabel(marginLines) {
@@ -627,7 +637,7 @@
       for (let idx = 0; idx < lineObjs.length; idx++) {
         const lo = lineObjs[idx];
         const yRatio = lo.y / pageHeight;
-        const inMarginZone = yRatio >= 0.78 || yRatio <= 0.24 || idx < 6 || idx >= lineObjs.length - 6;
+        const inMarginZone = yRatio >= 0.78 || yRatio <= 0.24 || idx < 8 || idx >= lineObjs.length - 8;
         if (inMarginZone) {
           const pat = normalizeMarginPattern(lo.text);
           if (pat.length >= 4) {
@@ -639,11 +649,10 @@
       rawPages.push({ pageNumber, pageHeight, lineObjs });
     }
 
-    const minRepeatPages = numPages >= 4 ? Math.max(3, Math.ceil(numPages * 0.40)) : (numPages >= 2 ? 2 : 999);
+    const minRepeatPages = numPages >= 4 ? 3 : (numPages >= 2 ? 2 : 999);
     const repeatingPatterns = new Set();
     for (const [pat, pageSet] of marginPatternPages.entries()) {
-      const explicitFooter = /\b(?:bid\s+doc\s+no|page\s+#\s+of\s+#|#\s+of\s+#)\b/i.test(pat) && pageSet.size >= 2;
-      if (pageSet.size >= minRepeatPages || explicitFooter) {
+      if (pageSet.size >= minRepeatPages || (isExplicitMarginPattern(pat) && pageSet.size >= 2)) {
         repeatingPatterns.add(pat);
       }
     }
@@ -661,10 +670,11 @@
       for (let idx = 0; idx < lineObjs.length; idx++) {
         const lo = lineObjs[idx];
         const yRatio = lo.y / pageHeight;
-        const inMarginZone = yRatio >= 0.78 || yRatio <= 0.24 || idx < 6 || idx >= lineObjs.length - 6;
+        const inMarginZone = yRatio >= 0.78 || yRatio <= 0.24 || idx < 8 || idx >= lineObjs.length - 8;
         const pat = normalizeMarginPattern(lo.text);
-        const isStandalonePage = /^Page\s+\d+(?:\s+of\s+\d+)?$/i.test(lo.text);
-        if (isStandalonePage || (inMarginZone && repeatingPatterns.has(pat))) {
+        const isMarginBoilerplate = STANDALONE_PAGE_RE.test(lo.text) ||
+          (inMarginZone && (repeatingPatterns.has(pat) || isExplicitMarginPattern(pat) || isExplicitHeaderFooterLine(lo.text)));
+        if (isMarginBoilerplate) {
           marginLines.push(lo.text);
         } else {
           lines.push(lo.text);
@@ -1856,12 +1866,6 @@
 
     const cleanedOut = [];
     for (const docChunks of byDoc.values()) {
-      // Skip if already parsed with footer_page property defined
-      if (docChunks.some(c => Object.prototype.hasOwnProperty.call(c, 'footer_page'))) {
-        cleanedOut.push(...docChunks);
-        continue;
-      }
-
       const byPage = new Map();
       for (const c of docChunks) {
         if (!byPage.has(c.page_number)) byPage.set(c.page_number, []);
@@ -1869,17 +1873,12 @@
       }
 
       const numPages = byPage.size;
-      if (numPages < 2) {
-        cleanedOut.push(...docChunks);
-        continue;
-      }
-
       const marginPatPages = new Map();
       for (const [pg, pChunks] of byPage.entries()) {
         const allPageLines = pChunks.flatMap(ch => (ch.text || '').split('\n').map(l => l.trim()).filter(Boolean));
         const marginSlice = [
-          ...allPageLines.slice(0, 7),
-          ...allPageLines.slice(Math.max(0, allPageLines.length - 7))
+          ...allPageLines.slice(0, 8),
+          ...allPageLines.slice(Math.max(0, allPageLines.length - 8))
         ];
         for (const l of marginSlice) {
           const pat = normalizeMarginPattern(l);
@@ -1890,11 +1889,12 @@
         }
       }
 
-      const minRepeat = numPages >= 4 ? Math.max(3, Math.ceil(numPages * 0.38)) : 2;
+      const minRepeat = numPages >= 4 ? 3 : (numPages >= 2 ? 2 : 999);
       const repeating = new Set();
       for (const [pat, pgSet] of marginPatPages.entries()) {
-        const explicit = /\b(?:bid\s+doc\s+no|page\s+#\s+of\s+#|#\s+of\s+#)\b/i.test(pat) && pgSet.size >= 2;
-        if (pgSet.size >= minRepeat || explicit) repeating.add(pat);
+        if (pgSet.size >= minRepeat || (isExplicitMarginPattern(pat) && pgSet.size >= 2)) {
+          repeating.add(pat);
+        }
       }
 
       for (const pChunks of byPage.values()) {
@@ -1904,27 +1904,30 @@
           for (let i = 0; i < lines.length; i++) {
             const tr = lines[i].trim();
             if (!tr) continue;
-            const inEdge = i < 7 || i >= lines.length - 7;
-            if (inEdge && (repeating.has(normalizeMarginPattern(tr)) || /^Page\s+\d+(?:\s+of\s+\d+)?$/i.test(tr))) {
+            const inEdge = i < 8 || i >= lines.length - 8;
+            const pat = normalizeMarginPattern(tr);
+            if (STANDALONE_PAGE_RE.test(tr) || (inEdge && (repeating.has(pat) || isExplicitMarginPattern(pat) || isExplicitHeaderFooterLine(tr)))) {
               pageMarginLines.push(tr);
             }
           }
         }
-        const footerPage = extractFooterPageLabel(pageMarginLines);
+        const detectedFooterPage = extractFooterPageLabel(pageMarginLines);
         for (const ch of pChunks) {
           const lines = (ch.text || '').split('\n');
           const kept = [];
           for (let i = 0; i < lines.length; i++) {
             const tr = lines[i].trim();
-            const inEdge = i < 7 || i >= lines.length - 7;
-            if (tr && inEdge && (repeating.has(normalizeMarginPattern(tr)) || /^Page\s+\d+(?:\s+of\s+\d+)?$/i.test(tr))) {
+            const inEdge = i < 8 || i >= lines.length - 8;
+            const pat = normalizeMarginPattern(tr);
+            if (tr && (STANDALONE_PAGE_RE.test(tr) || (inEdge && (repeating.has(pat) || isExplicitMarginPattern(pat) || isExplicitHeaderFooterLine(tr))))) {
               continue;
             }
             if (tr) kept.push(lines[i]);
           }
           const newText = kept.join('\n').trim();
+          const finalFooterPage = (ch.footer_page || detectedFooterPage || '');
           if (newText.length > 0) {
-            cleanedOut.push({ ...ch, text: newText, footer_page: footerPage });
+            cleanedOut.push({ ...ch, text: newText, footer_page: finalFooterPage });
           }
         }
       }
@@ -2250,21 +2253,30 @@
     return otherDoc || null;
   }
 
-  const INLINE_XREF_RE = /\b(?:(?:Sub-?clause|Clause|Cl\.?|Section|Sec\.?|Annexure|Appendix)[-\s]+([A-Z0-9]+(?:[.\-][A-Z0-9]+)*)|(\d{1,2}\.\d{1,3}\.\d{1,3}(?:\.\d{1,3})?))\b/gi;
+  const INLINE_XREF_RE = /\b(?:(?:Sub-?clause|Clause|Cl\.?|Section|Sec\.?|Annexure|Appendix)[-\s]+([A-Z0-9]+(?:[.\-][A-Z0-9]+)*)|(\d{1,2}(?:\.\d{1,3}){2,5}))\b/gi;
 
   function linkifyCrossReferencesHtml(htmlStr, docId, chunkId) {
     if (!htmlStr) return '';
     const tokens = htmlStr.split(/(<[^>]+>)/g);
     let insideMark = 0;
+    let seenTextBefore = false;
     return tokens.map(tok => {
       if (tok.startsWith('<')) {
         if (/^<mark\b/i.test(tok)) insideMark++;
         else if (/^<\/mark>/i.test(tok)) insideMark = Math.max(0, insideMark - 1);
         return tok;
       }
+      const isOpeningText = !seenTextBefore && tok.length > 0;
+      if (tok.trim().length > 0) seenTextBefore = true;
       if (insideMark > 0) return tok;
       INLINE_XREF_RE.lastIndex = 0;
-      return tok.replace(INLINE_XREF_RE, (fullMatch, prefixedNum, dottedNum) => {
+      return tok.replace(INLINE_XREF_RE, (fullMatch, prefixedNum, dottedNum, offset, fullTok) => {
+        // Never split larger dotted clause numbers (e.g. 5.07.21.04 inside 5.07.21.04.1)
+        const prevCh = offset > 0 ? fullTok[offset - 1] : '';
+        const nextCh = (offset + fullMatch.length < fullTok.length) ? fullTok[offset + fullMatch.length] : '';
+        if (/[\d.]/.test(prevCh) || /[\d.]/.test(nextCh)) return fullMatch;
+        // Never turn a passage's own leading clause number into an outgoing xref link
+        if (isOpeningText && offset === 0) return fullMatch;
         const refNum = prefixedNum || dottedNum || fullMatch;
         const target = resolveClauseReference(prefixedNum ? fullMatch : refNum, docId, chunkId);
         if (!target) return fullMatch;
@@ -2277,13 +2289,18 @@
 
   function isTabularDisplayLine(line) {
     if (!line) return false;
-    return /\S\s{2,}\S/.test(line) || line.includes('|') || line.includes('\t');
+    if (line.includes('|') || line.includes('\t')) return true;
+    const gaps = line.match(/\S\s{2,}\S/g);
+    if (!gaps) return false;
+    if (gaps.length >= 2) return true;
+    if (/\S\s{3,}\S/.test(line)) return true;
+    return /^[A-Z0-9][^\n]{0,40}\s{2,}/.test(line) && !/[a-z],\s+[a-z]/.test(line);
   }
 
   function reflowProseLines(text) {
     if (!text) return '';
     const lines = text.split('\n').map(l => l.trimEnd());
-    if (lines.length <= 1) return text;
+    if (lines.length <= 1) return text.trim();
 
     const out = [];
     for (let i = 0; i < lines.length; i++) {
@@ -2298,12 +2315,17 @@
       }
 
       const prevRaw = lines[i - 1].trim();
-      const isPrevHeading = i - 1 === 0 && Boolean(matchClauseHeading(prevRaw));
+      const prevEndsContinuation = /[,;]$/.test(prevRaw) ||
+        /\b(?:and|or|of|to|the|a|an|for|with|in|on|by|from|as|at|per|including|their|its)$/i.test(prevRaw);
+      const isPrevHeading = i - 1 === 0 &&
+        Boolean(matchClauseHeading(prevRaw)) &&
+        prevRaw.length <= 80 &&
+        !prevEndsContinuation;
       const isPrevTable = isTabularDisplayLine(prevRaw);
       const isCurrTable = isTabularDisplayLine(curr);
       const isCurrListOrHeading = LIST_OR_SUBCLAUSE_START_RE.test(curr) || Boolean(matchClauseHeading(curr));
       const prevEndsSentence = /[.:;!?]$/.test(prevRaw);
-      const isPrevShortStandalone = prevRaw.length < 48 && !/[,;]$/.test(prevRaw) && !/^[a-z]/.test(curr);
+      const isPrevShortStandalone = prevRaw.length < 48 && !prevEndsContinuation && !/^[a-z]/.test(curr);
 
       if (
         isPrevHeading ||
@@ -2371,7 +2393,6 @@
             <span class="page-part">${escapeHtml(formatPageLabel(c))}</span>
           </div>
           <div class="card-top-right">
-            <span class="score-pill" title="Relevance score">Score ${item.score.toFixed(1)}</span>
             <button type="button" class="btn btn-sm ${isPinned ? 'btn-accent-soft' : ''}" data-pin-id="${escapeHtml(c.chunk_id)}">
               ${isPinned ? '&#9733; Pinned' : '&#9734; Pin'}
             </button>
@@ -2516,61 +2537,6 @@
     updatePassageNavUI(false);
   }
 
-  function renderSafeMarkdownHtml(mdText) {
-    if (!mdText) return '';
-    const lines = String(mdText).split('\n');
-    let html = '';
-    let inUl = false;
-    let inOl = false;
-
-    const closeLists = () => {
-      if (inUl) { html += '</ul>'; inUl = false; }
-      if (inOl) { html += '</ol>'; inOl = false; }
-    };
-
-    const formatInline = (raw) => {
-      let s = escapeHtml(raw);
-      // Inline code
-      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-      // Bold
-      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      // Verified citation tags [Doc | Clause | Page N]
-      s = s.replace(/\[([^\]|]+\|[^\]|]+\|[^\]]*Page\s*\d+[^\]]*)\]/gi, '<span class="cite-chip">[$1]</span>');
-      return s;
-    };
-
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) {
-        closeLists();
-        continue;
-      }
-      const ulMatch = line.match(/^[-*•]\s+(.+)$/);
-      if (ulMatch) {
-        if (inOl) { html += '</ol>'; inOl = false; }
-        if (!inUl) { html += '<ul>'; inUl = true; }
-        html += `<li>${formatInline(ulMatch[1])}</li>`;
-        continue;
-      }
-      const olMatch = line.match(/^\d+\.\s+(.+)$/);
-      if (olMatch) {
-        if (inUl) { html += '</ul>'; inUl = false; }
-        if (!inOl) { html += '<ol>'; inOl = true; }
-        html += `<li>${formatInline(olMatch[1])}</li>`;
-        continue;
-      }
-      closeLists();
-      const hMatch = line.match(/^#{1,3}\s+(.+)$/);
-      if (hMatch) {
-        html += `<p style="font-weight:700;margin-top:6px;">${formatInline(hMatch[1])}</p>`;
-      } else {
-        html += `<p>${formatInline(line)}</p>`;
-      }
-    }
-    closeLists();
-    return html;
-  }
-
   function buildGroundedAiPrompt(rawQuestion, topK) {
     const intent = parseQuestionIntent(rawQuestion);
     const searchRes = executeSearch(intent.keywordQuery, 'smart', 'relevance');
@@ -2602,187 +2568,8 @@
     return { prompt, passages: chosen };
   }
 
-  function updateOllamaTopbarBadge() {
-    const labelEl = document.getElementById('ollamaStatusText');
-    if (!labelEl) return;
-    if (state.ollamaConfig.enabled) {
-      labelEl.textContent = state.ollamaConfig.model || 'On';
-      labelEl.style.color = 'var(--success)';
-      labelEl.style.fontWeight = '700';
-    } else {
-      labelEl.textContent = 'Off';
-      labelEl.style.color = '';
-      labelEl.style.fontWeight = '';
-    }
-  }
-
-  function openOllamaModal() {
-    document.getElementById('ollamaEnabledChk').checked = Boolean(state.ollamaConfig.enabled);
-    document.getElementById('ollamaEndpointInput').value = state.ollamaConfig.endpoint || 'http://127.0.0.1:11434';
-    const sel = document.getElementById('ollamaModelSelect');
-    const wanted = state.ollamaConfig.model || 'qwen2.5:3b';
-    if (!Array.from(sel.options).some(o => o.value === wanted)) {
-      const opt = document.createElement('option');
-      opt.value = wanted;
-      opt.textContent = wanted;
-      sel.appendChild(opt);
-    }
-    sel.value = wanted;
-    document.getElementById('ollamaTopKSelect').value = String(state.ollamaConfig.topK || 8);
-    document.getElementById('ollamaTestStatus').textContent = '';
-    document.getElementById('ollamaModal').classList.add('open');
-  }
-
-  async function testOllamaConnection() {
-    const endpoint = (document.getElementById('ollamaEndpointInput').value || 'http://127.0.0.1:11434').trim().replace(/\/+$/, '');
-    const statusEl = document.getElementById('ollamaTestStatus');
-    const sel = document.getElementById('ollamaModelSelect');
-    statusEl.style.color = 'var(--text-muted)';
-    statusEl.textContent = `Testing ${endpoint}/api/tags...`;
-
-    try {
-      const res = await fetch(`${endpoint}/api/tags`, { method: 'GET' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const models = Array.isArray(data.models) ? data.models.map(m => m.name).filter(Boolean) : [];
-      if (models.length > 0) {
-        const prev = sel.value;
-        sel.innerHTML = '';
-        for (const name of models) {
-          const opt = document.createElement('option');
-          opt.value = name;
-          opt.textContent = name;
-          sel.appendChild(opt);
-        }
-        sel.value = models.includes(prev) ? prev : models[0];
-        statusEl.style.color = 'var(--success)';
-        statusEl.textContent = `Connected! Loaded ${models.length} local model(s).`;
-      } else {
-        statusEl.style.color = 'var(--warning)';
-        statusEl.textContent = 'Connected to Ollama, but no models pulled yet. Run: ollama pull qwen2.5:3b';
-      }
-      return { ok: true, models };
-    } catch (err) {
-      statusEl.style.color = 'var(--danger)';
-      statusEl.textContent = `Could not connect (${err.message}). Ensure Ollama is running and OLLAMA_ORIGINS="*" is set for file:// access.`;
-      return { ok: false, error: err.message };
-    }
-  }
-
-  async function saveOllamaSettings() {
-    state.ollamaConfig = {
-      enabled: document.getElementById('ollamaEnabledChk').checked,
-      endpoint: (document.getElementById('ollamaEndpointInput').value || 'http://127.0.0.1:11434').trim().replace(/\/+$/, ''),
-      model: document.getElementById('ollamaModelSelect').value || 'qwen2.5:3b',
-      topK: Number(document.getElementById('ollamaTopKSelect').value) || 8
-    };
-    await dbSetSetting('ollamaConfig', state.ollamaConfig);
-    updateOllamaTopbarBadge();
-    document.getElementById('ollamaModal').classList.remove('open');
-    showToast(state.ollamaConfig.enabled
-      ? `Local AI enabled (${state.ollamaConfig.model})`
-      : 'Local AI disabled (using Pure-JS Q&A)');
-    if (state.searchMode === 'qa' && state.lastQuery.trim()) {
-      runCurrentSearch(true);
-    }
-  }
-
-  async function runOllamaQa(rawQuestion) {
-    if (!state.ollamaConfig.enabled || !rawQuestion.trim()) return;
-    if (state.ollamaAbortController) {
-      state.ollamaAbortController.abort();
-    }
-    const ctrl = new AbortController();
-    state.ollamaAbortController = ctrl;
-    const t0 = performance.now();
-    const { endpoint, model, topK } = state.ollamaConfig;
-    const { prompt, passages } = buildGroundedAiPrompt(rawQuestion, topK);
-
-    if (!passages.length) {
-      state.ollamaState = { status: 'idle', text: '', error: '', model, elapsedMs: 0 };
-      renderQaAnswerPanel(document.getElementById('qaAnswerPanel'), state.lastQaResult);
-      return;
-    }
-
-    state.ollamaState = { status: 'streaming', text: '', error: '', model, elapsedMs: 0 };
-    renderQaAnswerPanel(document.getElementById('qaAnswerPanel'), state.lastQaResult);
-
-    try {
-      const res = await fetch(`${endpoint.replace(/\/+$/, '')}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          model,
-          stream: true,
-          options: { temperature: 0.1 },
-          messages: [{ role: 'user', content: prompt }]
-        })
-      });
-      if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
-
-      if (res.body && typeof res.body.getReader === 'function') {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let accumulated = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            try {
-              const obj = JSON.parse(trimmed);
-              if (obj.message && obj.message.content) {
-                accumulated += obj.message.content;
-                state.ollamaState = {
-                  status: 'streaming',
-                  text: accumulated,
-                  error: '',
-                  model,
-                  elapsedMs: performance.now() - t0
-                };
-                renderQaAnswerPanel(document.getElementById('qaAnswerPanel'), state.lastQaResult);
-              }
-            } catch (_) {}
-          }
-        }
-        state.ollamaState = {
-          status: 'done',
-          text: accumulated.trim(),
-          error: '',
-          model,
-          elapsedMs: performance.now() - t0
-        };
-      } else {
-        const data = await res.json();
-        state.ollamaState = {
-          status: 'done',
-          text: (data.message?.content || data.response || '').trim(),
-          error: '',
-          model,
-          elapsedMs: performance.now() - t0
-        };
-      }
-    } catch (err) {
-      if (err.name === 'AbortError') return;
-      state.ollamaState = {
-        status: 'error',
-        text: '',
-        error: `Local Ollama (${endpoint}) unreachable: ${err.message}. Showing offline Path A Extractive Answer below.`,
-        model,
-        elapsedMs: performance.now() - t0
-      };
-    }
-    renderQaAnswerPanel(document.getElementById('qaAnswerPanel'), state.lastQaResult);
-  }
-
   function renderQaAnswerPanel(panel, qa) {
-    if (!qa || (!qa.bestAnswer && state.ollamaState.status === 'idle')) {
+    if (!qa || !qa.bestAnswer) {
       panel.style.display = 'block';
       panel.innerHTML = `
         <div class="qa-best-card" style="border-color:var(--border-strong);">
@@ -2793,51 +2580,7 @@
       return;
     }
 
-    let ollamaSectionHtml = '';
-    if (state.ollamaConfig.enabled) {
-      const os = state.ollamaState;
-      if (os.status === 'streaming') {
-        ollamaSectionHtml = `
-          <div class="qa-ollama-box">
-            <div style="font-size:11.5px;font-weight:700;color:var(--accent);margin-bottom:6px;">
-              Local Ollama (${escapeHtml(os.model)}) &middot; Generating grounded answer...
-            </div>
-            <div>${os.text ? renderSafeMarkdownHtml(os.text) : '<span style="color:var(--text-muted);">Synthesizing from top retrieved clauses...</span>'}</div>
-          </div>
-        `;
-      } else if (os.status === 'done' && os.text) {
-        ollamaSectionHtml = `
-          <div class="qa-ollama-box">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-              <span style="font-size:11.5px;font-weight:700;color:var(--accent);">Local Ollama AI Answer (${escapeHtml(os.model)} &middot; ${(os.elapsedMs / 1000).toFixed(1)}s)</span>
-              <button type="button" class="btn btn-sm" id="copyOllamaAnswerBtn">Copy AI Answer</button>
-            </div>
-            <div>${renderSafeMarkdownHtml(os.text)}</div>
-          </div>
-        `;
-      } else if (os.status === 'error' && os.error) {
-        ollamaSectionHtml = `
-          <div class="qa-ollama-warn">
-            <strong>Ollama Fallback:</strong> ${escapeHtml(os.error)}
-            <button type="button" class="btn btn-sm" id="openOllamaFromWarnBtn" style="margin-left:8px;">Local AI Settings</button>
-          </div>
-        `;
-      } else if (os.status === 'idle' && state.lastQuery.trim()) {
-        ollamaSectionHtml = `
-          <div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;">
-            <button type="button" class="btn btn-sm btn-primary" id="triggerOllamaNowBtn">Ask Local Ollama (${escapeHtml(state.ollamaConfig.model)})</button>
-            <span style="font-size:12px;color:var(--text-muted);">Press Enter or click Ask to synthesize with Local AI.</span>
-          </div>
-        `;
-      }
-    }
-
     const best = qa.bestAnswer;
-    if (!best) {
-      panel.style.display = 'block';
-      panel.innerHTML = `<div class="qa-best-card">${ollamaSectionHtml}</div>`;
-      return;
-    }
 
     const c = best.chunk;
     const clauseLabel = formatClauseBadge(c.clause_number, c.clause_title);
@@ -2898,7 +2641,6 @@
             <span class="page-part">${escapeHtml(formatPageLabel(c))}</span>
           </div>
         </div>
-        ${ollamaSectionHtml}
         ${valuesHtml}
         ${parentCtxHtml}
         <div class="qa-sentence-box">${highlightTextHtml(best.text, best.directHighlights, best.synHighlights)}</div>
@@ -3850,16 +3592,11 @@
   /* =========================================================
      11. Search Trigger & Event Wiring
      ========================================================= */
-  function runCurrentSearch(triggerOllama = false) {
+  function runCurrentSearch() {
     const input = document.getElementById('searchInput');
     if (input.value !== state.lastQuery) {
       state.expandedChunks.clear();
       state.collapsedChunks.clear();
-      state.ollamaState = { status: 'idle', text: '', error: '', model: state.ollamaConfig.model, elapsedMs: 0 };
-      if (state.ollamaAbortController) {
-        state.ollamaAbortController.abort();
-        state.ollamaAbortController = null;
-      }
     }
     state.lastQuery = input.value;
     state.activeResultIndex = 0;
@@ -3875,9 +3612,6 @@
       ? answerDocumentQuestion(state.lastQuery)
       : null;
     renderResults();
-    if (triggerOllama && state.searchMode === 'qa' && state.ollamaConfig.enabled && state.lastQuery.trim()) {
-      runOllamaQa(state.lastQuery);
-    }
   }
 
   async function handlePdfFilesUpload(fileList) {
@@ -4062,14 +3796,6 @@
       });
     });
 
-    // Local Ollama AI settings modal
-    document.getElementById('openOllamaBtn').addEventListener('click', openOllamaModal);
-    document.getElementById('closeOllamaModalBtn').addEventListener('click', () => {
-      document.getElementById('ollamaModal').classList.remove('open');
-    });
-    document.getElementById('testOllamaBtn').addEventListener('click', testOllamaConnection);
-    document.getElementById('saveOllamaBtn').addEventListener('click', saveOllamaSettings);
-
     document.getElementById('sortSelect').addEventListener('change', (e) => {
       state.sortBy = e.target.value;
       state.activeResultIndex = 0;
@@ -4081,20 +3807,8 @@
 
     // Q&A Best Answer Panel actions
     document.getElementById('qaAnswerPanel').addEventListener('click', (e) => {
-      if (e.target.closest('#copyOllamaAnswerBtn') && state.ollamaState.text) {
-        copyToClipboard(state.ollamaState.text, 'Copied Local AI answer');
-        return;
-      }
-      if (e.target.closest('#openOllamaFromWarnBtn')) {
-        openOllamaModal();
-        return;
-      }
-      if (e.target.closest('#triggerOllamaNowBtn') && state.lastQuery.trim()) {
-        runOllamaQa(state.lastQuery);
-        return;
-      }
       if (e.target.closest('#copyQaPromptBtn') && state.lastQuery.trim()) {
-        const { prompt, passages } = buildGroundedAiPrompt(state.lastQuery, state.ollamaConfig.topK || 8);
+        const { prompt, passages } = buildGroundedAiPrompt(state.lastQuery, 8);
         if (prompt) {
           copyToClipboard(prompt, `Copied AI prompt with ${passages.length} cited passages`);
         }
@@ -4376,7 +4090,6 @@
         document.getElementById('synonymsModal').classList.remove('open');
         document.getElementById('exportModal').classList.remove('open');
         document.getElementById('queryReportModal').classList.remove('open');
-        document.getElementById('ollamaModal').classList.remove('open');
       }
     });
   }
@@ -4391,10 +4104,6 @@
     if (Array.isArray(savedSynonyms) && savedSynonyms.length > 0) {
       state.synonymGroups = savedSynonyms;
     }
-    const savedOllama = await dbGetSetting('ollamaConfig');
-    if (savedOllama && typeof savedOllama === 'object') {
-      state.ollamaConfig = { ...state.ollamaConfig, ...savedOllama };
-    }
     const savedFontSize = await dbGetSetting('fontSize');
     if (typeof savedFontSize === 'number' && savedFontSize >= 11 && savedFontSize <= 18) {
       state.passageFontSize = savedFontSize;
@@ -4404,7 +4113,6 @@
       state.sidebarCollapsed = savedCollapsed;
     }
     applyUiPreferences();
-    updateOllamaTopbarBadge();
     await ensureInitialProject();
     wireEvents();
     renderAll();
@@ -4417,7 +4125,10 @@
       buildQueryReportModel,
       answerDocumentQuestion,
       buildGroundedAiPrompt,
-      buildStandardsIndex
+      buildStandardsIndex,
+      cleanupLegacyChunksInMemory,
+      reflowProseLines,
+      linkifyCrossReferencesHtml
     };
   }
 

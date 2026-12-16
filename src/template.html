@@ -24,9 +24,6 @@
         <button type="button" class="btn btn-sm" id="fontDecBtn">A-</button>
         <button type="button" class="btn btn-sm" id="fontIncBtn">A+</button>
       </div>
-      <button type="button" class="btn btn-sm" id="openOllamaBtn" title="Configure optional local offline Ollama AI for Q&amp;A">
-        Local AI: <span id="ollamaStatusText">Off</span>
-      </button>
       <button type="button" class="btn btn-sm" id="openSynonymsBtn">Synonyms Dictionary</button>
       <button type="button" class="btn btn-sm" id="openPinnedBtn" title="Open Pre-Bid Query &amp; Compliance Review Worksheet">
         Pinned <span class="badge-count" id="pinnedCountBadge">0</span>
@@ -233,68 +230,6 @@
         <button type="button" class="btn btn-sm" id="copyReportMatrixTsvBtn">Copy Matrix (Excel TSV)</button>
         <button type="button" class="btn btn-sm" id="downloadQueryReportCsvBtn">Download CSV (.csv)</button>
         <button type="button" class="btn btn-sm btn-primary" id="downloadQueryReportHtmlBtn">Download Printable Report (.html)</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Local Ollama AI Settings Modal -->
-  <div class="modal-backdrop" id="ollamaModal">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ollamaModalTitle">
-      <div class="modal-header">
-        <h3 id="ollamaModalTitle">Local Offline AI (Ollama) Settings</h3>
-        <button type="button" class="btn btn-sm" id="closeOllamaModalBtn">Close</button>
-      </div>
-      <div class="modal-body">
-        <p style="margin-top:0;font-size:13px;color:var(--text-secondary);">
-          Optionally connect <strong>Ask Question (Q&amp;A)</strong> to a local <strong>Ollama</strong> instance on this PC (zero internet, zero data leaves your device). If Ollama is not running, ClauseFinder automatically falls back to built-in Pure-JS Extractive Q&amp;A.
-        </p>
-
-        <div style="display:flex;flex-direction:column;gap:12px;">
-          <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;">
-            <input type="checkbox" id="ollamaEnabledChk" style="accent-color:var(--accent);width:16px;height:16px;">
-            <span>Use Local Ollama AI to synthesize Q&amp;A answers</span>
-          </label>
-
-          <div>
-            <label for="ollamaEndpointInput" style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Ollama Local Endpoint URL</label>
-            <div style="display:flex;gap:8px;">
-              <input type="text" class="text-input" id="ollamaEndpointInput" value="http://127.0.0.1:11434" placeholder="http://127.0.0.1:11434">
-              <button type="button" class="btn btn-sm btn-accent-soft" id="testOllamaBtn">Test &amp; Load Models</button>
-            </div>
-            <div id="ollamaTestStatus" style="font-size:12px;margin-top:5px;color:var(--text-muted);"></div>
-          </div>
-
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-            <div>
-              <label for="ollamaModelSelect" style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Model</label>
-              <select class="select-input" id="ollamaModelSelect">
-                <option value="qwen2.5:3b">qwen2.5:3b (Recommended ~2 GB)</option>
-                <option value="qwen2.5:7b">qwen2.5:7b (~4.7 GB)</option>
-                <option value="llama3.2:3b">llama3.2:3b (~2.0 GB)</option>
-              </select>
-            </div>
-            <div>
-              <label for="ollamaTopKSelect" style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Retrieved Passages Sent to AI</label>
-              <select class="select-input" id="ollamaTopKSelect">
-                <option value="6">Top 6 Passages (Fastest)</option>
-                <option value="8" selected>Top 8 Passages (Balanced)</option>
-                <option value="12">Top 12 Passages (Deep)</option>
-              </select>
-            </div>
-          </div>
-
-          <div style="background:var(--bg-subtle);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;font-size:12px;color:var(--text-secondary);">
-            <strong>One-Time Windows Setup for <code>file://</code> Access:</strong>
-            <ol style="margin:6px 0 0;padding-left:18px;line-height:1.6;">
-              <li>Install Ollama: <code>winget install Ollama.Ollama</code></li>
-              <li>Pull a fast local model: <code>ollama pull qwen2.5:3b</code></li>
-              <li>Allow local HTML file access: <code>setx OLLAMA_ORIGINS "*"</code> (then restart Ollama from the system tray)</li>
-            </ol>
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-sm btn-primary" id="saveOllamaBtn">Save Settings</button>
       </div>
     </div>
   </div>

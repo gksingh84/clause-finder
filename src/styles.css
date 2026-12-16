@@ -774,16 +774,6 @@ button {
   flex-shrink: 0;
 }
 
-.score-pill {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  padding: 2px 7px;
-  border-radius: 4px;
-}
-
 .result-passage {
   font-size: var(--passage-font-size, 13.75px);
   line-height: 1.65;
@@ -976,6 +966,8 @@ mark.hl-syn {
 
 .page-clause-text {
   white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
   font-size: var(--passage-font-size, 13.75px);
   line-height: 1.62;
   color: var(--text-primary);
@@ -1329,48 +1321,6 @@ mark.hl-syn {
   font-size: 13px;
 }
 
-.qa-ollama-box {
-  background: #f8fbff;
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-sm);
-  padding: 12px 14px;
-  margin-bottom: 10px;
-  font-size: 14px;
-  line-height: 1.65;
-  color: var(--text-primary);
-}
-
-.qa-ollama-box p {
-  margin: 0 0 8px;
-}
-
-.qa-ollama-box p:last-child {
-  margin-bottom: 0;
-}
-
-.qa-ollama-box ul, .qa-ollama-box ol {
-  margin: 4px 0 8px;
-  padding-left: 20px;
-}
-
-.qa-ollama-box code {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  background: var(--bg-muted);
-  padding: 1px 4px;
-  border-radius: 3px;
-}
-
-.qa-ollama-warn {
-  font-size: 12.5px;
-  color: var(--warning);
-  background: var(--warning-soft);
-  border: 1px solid #fde68a;
-  border-radius: var(--radius-sm);
-  padding: 8px 11px;
-  margin-bottom: 10px;
-}
-
 /* Font size controls (#6) */
 .font-size-group {
   display: inline-flex;
@@ -1443,11 +1393,11 @@ mark.hl-syn {
 /* Clickable Cross-References (#4) */
 .xref-link {
   display: inline;
-  padding: 0 3px;
+  padding: 0;
   margin: 0;
   border: none;
   border-bottom: 1px dashed var(--accent);
-  border-radius: 3px;
+  border-radius: 2px;
   background: rgba(29, 78, 216, 0.07);
   color: var(--accent);
   font: inherit;
