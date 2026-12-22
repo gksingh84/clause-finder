@@ -32,6 +32,7 @@ const proc = spawn(
     '--no-first-run',
     '--no-default-browser-check',
     '--no-sandbox',
+    '--window-size=1280,900',
     `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${USER_DATA_DIR}`,
     HTML_URL,
@@ -757,6 +758,64 @@ try {
   if (persistedState.chunks !== expectedTotal || persistedState.fontSize !== 14.75 || persistedState.pinnedNotesCount < 1) {
     throw new Error(`IndexedDB persistence mismatch: expected ${expectedTotal} chunks, fontSize=14.75, pinnedNotes>=1; got ${JSON.stringify(persistedState)}`);
   }
+
+  // Mobile (375x812) & Tablet (768x1024) Responsive Layout & Drawer Check
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
+  await cdp.send('Page.reload');
+  await sleep(700);
+  const mobileCheck = await cdp.eval(`(async () => {
+    for (let i = 0; i < 30; i++) {
+      if (window.__ClauseFinder && window.__ClauseFinder.getState().chunks.length > 0) break;
+      await new Promise(r => setTimeout(r, 150));
+    }
+    const st = window.__ClauseFinder.getState();
+    const initialCollapsed = st.sidebarCollapsed;
+    document.getElementById('searchInput').value = 'steel';
+    document.getElementById('searchBtn').click();
+    const overflowX = document.documentElement.scrollWidth > window.innerWidth + 1;
+    const inputRect = document.getElementById('searchInput').getBoundingClientRect();
+    const inputFont = parseFloat(getComputedStyle(document.getElementById('searchInput')).fontSize);
+    document.getElementById('toggleSidebarBtn').click();
+    await new Promise(r => setTimeout(r, 120));
+    const drawerOpenRect = document.getElementById('leftSidebar').getBoundingClientRect();
+    document.getElementById('closeMobileSidebarBtn').click();
+    await new Promise(r => setTimeout(r, 120));
+    const closedAfterDone = window.__ClauseFinder.getState().sidebarCollapsed;
+    return {
+      initialCollapsed,
+      overflowX,
+      inputWidth: Math.round(inputRect.width),
+      inputFont,
+      drawerWidth: Math.round(drawerOpenRect.width),
+      closedAfterDone
+    };
+  })()`);
+  console.log('Mobile (375x812) responsive check:', mobileCheck);
+  if (
+    !mobileCheck.initialCollapsed ||
+    mobileCheck.overflowX ||
+    mobileCheck.inputWidth < 260 ||
+    mobileCheck.inputFont < 16 ||
+    mobileCheck.drawerWidth > 345 ||
+    !mobileCheck.closedAfterDone
+  ) {
+    throw new Error('Mobile responsive check failed: ' + JSON.stringify(mobileCheck));
+  }
+
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 768, height: 1024, deviceScaleFactor: 2, mobile: true });
+  await sleep(150);
+  const tabletCheck = await cdp.eval(`(() => {
+    document.getElementById('compareDocsBtn').click();
+    const overflowX = document.documentElement.scrollWidth > window.innerWidth + 1;
+    const hasGrid = Boolean(document.querySelector('.compare-grid'));
+    document.getElementById('compareDocsBtn').click();
+    return { overflowX, hasGrid };
+  })()`);
+  console.log('Tablet (768x1024) responsive check:', tabletCheck);
+  if (tabletCheck.overflowX || !tabletCheck.hasGrid) {
+    throw new Error('Tablet responsive check failed: ' + JSON.stringify(tabletCheck));
+  }
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
 
   cdp.close();
   console.log('ALL HEADLESS E2E VERIFICATION TESTS PASSED!');

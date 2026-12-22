@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#1e40af">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>ClauseFinder — Offline Engineering Spec &amp; Contract Search</title>
   <style>:root {
   --bg-app: #f4f6f9;
@@ -228,8 +230,17 @@ button {
   display: grid;
   grid-template-columns: 336px 1fr;
   height: calc(100vh - 56px);
+  height: calc(100dvh - 56px);
   overflow: hidden;
   transition: grid-template-columns 0.16s ease-out;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
+.sidebar-mobile-header {
+  display: none;
 }
 
 .app-shell.sidebar-collapsed {
@@ -786,6 +797,8 @@ button {
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   background: var(--bg-subtle);
   border: 1px solid #eef2f7;
   border-radius: var(--radius-sm);
@@ -894,11 +907,13 @@ mark.hl-syn {
   right: 0;
   width: min(640px, 96vw);
   height: 100vh;
+  height: 100dvh;
   background: var(--bg-surface);
   box-shadow: var(--shadow-lg);
   z-index: 70;
   display: flex;
   flex-direction: column;
+  padding-bottom: env(safe-area-inset-bottom);
   transform: translateX(100%);
   transition: transform 0.18s ease-out;
 }
@@ -974,6 +989,8 @@ mark.hl-syn {
   white-space: pre-wrap;
   word-break: break-word;
   text-align: left;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   font-size: var(--passage-font-size, 13.75px);
   line-height: 1.62;
   color: var(--text-primary);
@@ -1001,6 +1018,7 @@ mark.hl-syn {
   box-shadow: var(--shadow-lg);
   width: min(760px, 96vw);
   max-height: 88vh;
+  max-height: 90dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1419,7 +1437,7 @@ mark.hl-syn {
 /* Cross-Document Comparison View (#3) */
 .compare-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
   gap: 14px;
   align-items: start;
 }
@@ -1532,20 +1550,237 @@ mark.hl-syn {
   transform: translateY(0);
 }
 
-/* Responsive */
-@media (max-width: 920px) {
+/* Responsive: Tablets & Mobile Slide-Over Sidebar */
+@media (max-width: 960px) {
+  body {
+    overflow-x: hidden;
+  }
+  .topbar {
+    height: auto;
+    min-height: 52px;
+    padding: 8px 12px;
+    padding-top: max(8px, env(safe-area-inset-top));
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .topbar-left {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .offline-pill {
+    display: none;
+  }
+  .topbar-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .kbd-hint {
+    display: none;
+  }
   .app-shell {
     grid-template-columns: 1fr;
     height: auto;
+    min-height: calc(100dvh - 94px);
     overflow: visible;
   }
+  .app-shell.sidebar-collapsed {
+    grid-template-columns: 1fr;
+  }
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.42);
+    z-index: 60;
+    display: block;
+  }
+  .app-shell.sidebar-collapsed .sidebar-backdrop {
+    display: none;
+  }
   .sidebar {
-    border-right: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: min(340px, 88vw);
+    height: 100vh;
+    height: 100dvh;
+    z-index: 65;
+    border-right: 1px solid var(--border);
+    border-bottom: none;
+    max-height: none;
+    box-shadow: var(--shadow-lg);
+    padding-bottom: env(safe-area-inset-bottom);
+    transform: translateX(0);
+    transition: transform 0.18s ease-out;
+  }
+  .app-shell.sidebar-collapsed .sidebar {
+    visibility: hidden;
+    transform: translateX(-105%);
+    pointer-events: none;
+  }
+  .sidebar-mobile-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    padding-top: max(12px, env(safe-area-inset-top));
     border-bottom: 1px solid var(--border);
-    max-height: 48vh;
+    background: var(--bg-subtle);
+    font-weight: 700;
+    font-size: 14px;
+    color: var(--text-primary);
+    position: sticky;
+    top: 0;
+    z-index: 5;
   }
   .main-content {
     overflow: visible;
+    min-width: 0;
+    width: 100%;
+  }
+  .search-panel {
+    padding: 12px 14px;
+  }
+  .results-area {
+    overflow: visible;
+    padding: 0 14px calc(28px + env(safe-area-inset-bottom));
+  }
+  .drawer-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 14px;
+  }
+  .compare-col {
+    max-height: none;
+  }
+  .worksheet-controls {
+    grid-template-columns: 1fr 1fr;
+  }
+  .worksheet-controls input {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Mobile Phones */
+@media (max-width: 640px) {
+  .brand {
+    font-size: 15px;
+    gap: 7px;
+  }
+  .project-stats-pill {
+    font-size: 11px;
+    padding: 2px 8px;
+  }
+  .search-bar-wrap {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .search-input {
+    flex: 1 1 calc(100% - 36px);
+    font-size: 16px;
+  }
+  .search-bar-wrap .btn {
+    flex: 1 1 auto;
+  }
+  .mode-tabs {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap;
+    scrollbar-width: none;
+  }
+  .mode-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .mode-tab {
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-size: 12px;
+    padding: 6px 10px;
+  }
+  .results-toolbar {
+    position: static;
+    padding: 10px 0;
+  }
+  .results-toolbar-right {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .legend-pills {
+    display: none;
+  }
+  .result-card {
+    padding: 12px;
+  }
+  .verified-badge {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
+  .context-drawer {
+    width: 100vw;
+  }
+  .modal-backdrop {
+    padding: 8px;
+  }
+  .modal,
+  .modal.modal-wide {
+    width: 100%;
+    max-height: 94dvh;
+    border-radius: 10px;
+  }
+  .modal-header,
+  .modal-body,
+  .modal-footer {
+    padding: 12px;
+  }
+  .modal-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .modal-footer .btn {
+    flex: 1 1 auto;
+  }
+  .syn-group-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .worksheet-controls {
+    grid-template-columns: 1fr;
+  }
+  .toast {
+    left: 12px;
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    text-align: center;
+  }
+}
+
+/* Touch Ergonomics */
+@media (pointer: coarse) {
+  button,
+  select,
+  input {
+    touch-action: manipulation;
+  }
+  .btn-sm {
+    min-height: 36px;
+    padding: 6px 11px;
+  }
+  .mode-tab {
+    min-height: 36px;
+  }
+  .toc-node,
+  .standard-item {
+    min-height: 38px;
+    padding: 8px 9px;
+  }
+  .doc-item input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
   }
 }
 </style>
@@ -1577,8 +1812,13 @@ mark.hl-syn {
   </header>
 
   <div class="app-shell" id="appShell">
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
     <!-- Left Sidebar -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="leftSidebar">
+      <div class="sidebar-mobile-header">
+        <span>Documents &amp; Clauses</span>
+        <button type="button" class="btn btn-sm" id="closeMobileSidebarBtn">Done</button>
+      </div>
       <!-- Multi-PDF Uploader -->
       <section class="sidebar-section">
         <div class="sidebar-section-header">
@@ -4270,7 +4510,10 @@ globalThis.fetch = self.fetch;
             <span class="toc-node-title">${escapeHtml(node.clause_title || '(Untitled)')}</span>
             <span class="toc-node-page">p.${node.page_number}</span>
           `;
-          btn.addEventListener('click', () => openContextDrawer(node));
+          btn.addEventListener('click', () => {
+            closeMobileSidebarIfNarrow();
+            openContextDrawer(node);
+          });
           nodesDiv.appendChild(btn);
         }
         docDiv.appendChild(nodesDiv);
@@ -4283,6 +4526,17 @@ globalThis.fetch = self.fetch;
   /* =========================================================
      8A. Ergonomics (#6), Cited Standards & Cross-Refs (#4)
      ========================================================= */
+  function isMobileViewport() {
+    return typeof window !== 'undefined' && window.innerWidth <= 960;
+  }
+
+  function closeMobileSidebarIfNarrow() {
+    if (isMobileViewport() && !state.sidebarCollapsed) {
+      state.sidebarCollapsed = true;
+      applyUiPreferences();
+    }
+  }
+
   function applyUiPreferences() {
     const shell = document.getElementById('appShell');
     const toggleBtn = document.getElementById('toggleSidebarBtn');
@@ -4290,9 +4544,10 @@ globalThis.fetch = self.fetch;
       shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
     }
     if (toggleBtn) {
-      toggleBtn.setAttribute('aria-pressed', String(Boolean(state.sidebarCollapsed)));
-      toggleBtn.title = state.sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar';
-      toggleBtn.classList.toggle('btn-accent-soft', Boolean(state.sidebarCollapsed));
+      const mobile = isMobileViewport();
+      toggleBtn.setAttribute('aria-pressed', String(mobile ? !state.sidebarCollapsed : Boolean(state.sidebarCollapsed)));
+      toggleBtn.title = state.sidebarCollapsed ? 'Show Sidebar / PDFs' : 'Hide Sidebar';
+      toggleBtn.classList.toggle('btn-accent-soft', mobile ? !state.sidebarCollapsed : Boolean(state.sidebarCollapsed));
     }
     document.documentElement.style.setProperty('--passage-font-size', `${state.passageFontSize}px`);
   }
@@ -4300,7 +4555,9 @@ globalThis.fetch = self.fetch;
   async function toggleSidebar() {
     state.sidebarCollapsed = !state.sidebarCollapsed;
     applyUiPreferences();
-    await dbSetSetting('sidebarCollapsed', state.sidebarCollapsed);
+    if (!isMobileViewport()) {
+      await dbSetSetting('sidebarCollapsed', state.sidebarCollapsed);
+    }
   }
 
   async function changePassageFontSize(delta) {
@@ -4374,6 +4631,7 @@ globalThis.fetch = self.fetch;
         <span class="standard-count">${item.count} hit${item.count === 1 ? '' : 's'}</span>
       `;
       btn.addEventListener('click', () => {
+        closeMobileSidebarIfNarrow();
         const searchInput = document.getElementById('searchInput');
         searchInput.value = `"${item.code}"`;
         if (state.searchMode === 'clause') {
@@ -5963,8 +6221,11 @@ globalThis.fetch = self.fetch;
       renderStandardsList();
     });
 
-    // Ergonomics (#6): sidebar collapse & reading font size
+    // Ergonomics (#6): sidebar collapse & mobile drawer backdrop/done + reading font size
     document.getElementById('toggleSidebarBtn').addEventListener('click', toggleSidebar);
+    document.getElementById('sidebarBackdrop')?.addEventListener('click', closeMobileSidebarIfNarrow);
+    document.getElementById('closeMobileSidebarBtn')?.addEventListener('click', closeMobileSidebarIfNarrow);
+    window.addEventListener('resize', applyUiPreferences);
     document.getElementById('fontDecBtn').addEventListener('click', () => changePassageFontSize(-1));
     document.getElementById('fontIncBtn').addEventListener('click', () => changePassageFontSize(1));
 
@@ -6306,6 +6567,7 @@ globalThis.fetch = self.fetch;
         }
       }
       if (e.key === 'Escape') {
+        closeMobileSidebarIfNarrow();
         closeContextDrawer();
         document.getElementById('synonymsModal').classList.remove('open');
         document.getElementById('exportModal').classList.remove('open');
@@ -6329,7 +6591,10 @@ globalThis.fetch = self.fetch;
       state.passageFontSize = savedFontSize;
     }
     const savedCollapsed = await dbGetSetting('sidebarCollapsed');
-    if (typeof savedCollapsed === 'boolean') {
+    if (isMobileViewport()) {
+      // On mobile/tablet, start collapsed behind the slide-over button so Search is immediately at the top
+      state.sidebarCollapsed = true;
+    } else if (typeof savedCollapsed === 'boolean') {
       state.sidebarCollapsed = savedCollapsed;
     }
     applyUiPreferences();

@@ -2432,7 +2432,10 @@ globalThis.fetch = self.fetch;
             <span class="toc-node-title">${escapeHtml(node.clause_title || '(Untitled)')}</span>
             <span class="toc-node-page">p.${node.page_number}</span>
           `;
-          btn.addEventListener('click', () => openContextDrawer(node));
+          btn.addEventListener('click', () => {
+            closeMobileSidebarIfNarrow();
+            openContextDrawer(node);
+          });
           nodesDiv.appendChild(btn);
         }
         docDiv.appendChild(nodesDiv);
@@ -2445,6 +2448,17 @@ globalThis.fetch = self.fetch;
   /* =========================================================
      8A. Ergonomics (#6), Cited Standards & Cross-Refs (#4)
      ========================================================= */
+  function isMobileViewport() {
+    return typeof window !== 'undefined' && window.innerWidth <= 960;
+  }
+
+  function closeMobileSidebarIfNarrow() {
+    if (isMobileViewport() && !state.sidebarCollapsed) {
+      state.sidebarCollapsed = true;
+      applyUiPreferences();
+    }
+  }
+
   function applyUiPreferences() {
     const shell = document.getElementById('appShell');
     const toggleBtn = document.getElementById('toggleSidebarBtn');
@@ -2452,9 +2466,10 @@ globalThis.fetch = self.fetch;
       shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
     }
     if (toggleBtn) {
-      toggleBtn.setAttribute('aria-pressed', String(Boolean(state.sidebarCollapsed)));
-      toggleBtn.title = state.sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar';
-      toggleBtn.classList.toggle('btn-accent-soft', Boolean(state.sidebarCollapsed));
+      const mobile = isMobileViewport();
+      toggleBtn.setAttribute('aria-pressed', String(mobile ? !state.sidebarCollapsed : Boolean(state.sidebarCollapsed)));
+      toggleBtn.title = state.sidebarCollapsed ? 'Show Sidebar / PDFs' : 'Hide Sidebar';
+      toggleBtn.classList.toggle('btn-accent-soft', mobile ? !state.sidebarCollapsed : Boolean(state.sidebarCollapsed));
     }
     document.documentElement.style.setProperty('--passage-font-size', `${state.passageFontSize}px`);
   }
@@ -2462,7 +2477,9 @@ globalThis.fetch = self.fetch;
   async function toggleSidebar() {
     state.sidebarCollapsed = !state.sidebarCollapsed;
     applyUiPreferences();
-    await dbSetSetting('sidebarCollapsed', state.sidebarCollapsed);
+    if (!isMobileViewport()) {
+      await dbSetSetting('sidebarCollapsed', state.sidebarCollapsed);
+    }
   }
 
   async function changePassageFontSize(delta) {
@@ -2536,6 +2553,7 @@ globalThis.fetch = self.fetch;
         <span class="standard-count">${item.count} hit${item.count === 1 ? '' : 's'}</span>
       `;
       btn.addEventListener('click', () => {
+        closeMobileSidebarIfNarrow();
         const searchInput = document.getElementById('searchInput');
         searchInput.value = `"${item.code}"`;
         if (state.searchMode === 'clause') {
@@ -4125,8 +4143,11 @@ globalThis.fetch = self.fetch;
       renderStandardsList();
     });
 
-    // Ergonomics (#6): sidebar collapse & reading font size
+    // Ergonomics (#6): sidebar collapse & mobile drawer backdrop/done + reading font size
     document.getElementById('toggleSidebarBtn').addEventListener('click', toggleSidebar);
+    document.getElementById('sidebarBackdrop')?.addEventListener('click', closeMobileSidebarIfNarrow);
+    document.getElementById('closeMobileSidebarBtn')?.addEventListener('click', closeMobileSidebarIfNarrow);
+    window.addEventListener('resize', applyUiPreferences);
     document.getElementById('fontDecBtn').addEventListener('click', () => changePassageFontSize(-1));
     document.getElementById('fontIncBtn').addEventListener('click', () => changePassageFontSize(1));
 
@@ -4468,6 +4489,7 @@ globalThis.fetch = self.fetch;
         }
       }
       if (e.key === 'Escape') {
+        closeMobileSidebarIfNarrow();
         closeContextDrawer();
         document.getElementById('synonymsModal').classList.remove('open');
         document.getElementById('exportModal').classList.remove('open');
@@ -4491,7 +4513,10 @@ globalThis.fetch = self.fetch;
       state.passageFontSize = savedFontSize;
     }
     const savedCollapsed = await dbGetSetting('sidebarCollapsed');
-    if (typeof savedCollapsed === 'boolean') {
+    if (isMobileViewport()) {
+      // On mobile/tablet, start collapsed behind the slide-over button so Search is immediately at the top
+      state.sidebarCollapsed = true;
+    } else if (typeof savedCollapsed === 'boolean') {
       state.sidebarCollapsed = savedCollapsed;
     }
     applyUiPreferences();
