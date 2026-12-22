@@ -12,7 +12,7 @@ vendor/ocr/tesseract.js/package/dist/*
 vendor/ocr/tesseract.js-core/*
 !vendor/ocr/tesseract.js-core/package/
 vendor/ocr/tesseract.js-core/package/*
-!vendor/ocr/tesseract.js-core/package/tesseract-core-lstm.wasm.js
+!vendor/ocr/tesseract.js-core/package/tesseract-core-simd-lstm.wasm.js
 !vendor/ocr/tesseract.js-data__eng/
 vendor/ocr/tesseract.js-data__eng/*
 !vendor/ocr/tesseract.js-data__eng/package/

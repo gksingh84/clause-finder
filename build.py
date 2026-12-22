@@ -16,7 +16,7 @@ PDFJS_TARBALL_URL = "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-3.11.174
 OCR_VENDOR_DIR = VENDOR_DIR / "ocr"
 TESSERACT_MIN = OCR_VENDOR_DIR / "tesseract.js" / "package" / "dist" / "tesseract.min.js"
 TESSERACT_WORKER_MIN = OCR_VENDOR_DIR / "tesseract.js" / "package" / "dist" / "worker.min.js"
-TESSERACT_CORE_LSTM = OCR_VENDOR_DIR / "tesseract.js-core" / "package" / "tesseract-core-lstm.wasm.js"
+TESSERACT_CORE_LSTM = OCR_VENDOR_DIR / "tesseract.js-core" / "package" / "tesseract-core-simd-lstm.wasm.js"
 TESSERACT_ENG_GZ = OCR_VENDOR_DIR / "tesseract.js-data__eng" / "package" / "4.0.0_best_int" / "eng.traineddata.gz"
 
 

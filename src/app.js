@@ -161,11 +161,11 @@
   }
 
   /* =========================================================
-     3A. Offline Scanned-PDF OCR Engine (Tesseract.js + Preprocessor)
+     3A. Offline Scanned-PDF OCR Engine (Parallel Pool + Smart Precheck)
      ========================================================= */
-  let ocrWorkerPromise = null;
-  let ocrWorkerBlobUrl = null;
-  let ocrProgressHandler = null;
+  let ocrWorkerBlobUrlPromise = null;
+  const ocrWorkerPool = [];
+  let ocrSkipRequested = false;
 
   function decodeBase64ToUint8(b64) {
     const clean = (b64 || '').replace(/\s+/g, '');
@@ -183,9 +183,9 @@
     return await new Response(stream).text();
   }
 
-  async function getOcrWorker() {
-    if (ocrWorkerPromise) return ocrWorkerPromise;
-    ocrWorkerPromise = (async () => {
+  async function getOcrWorkerBlobUrl() {
+    if (ocrWorkerBlobUrlPromise) return ocrWorkerBlobUrlPromise;
+    ocrWorkerBlobUrlPromise = (async () => {
       if (typeof Tesseract === 'undefined') {
         throw new Error('Offline OCR library is not available.');
       }
@@ -219,34 +219,69 @@ globalThis.fetch = self.fetch;
 `;
       const combinedWorker = `${preamble}\n${coreJsText}\nself.TesseractCore = typeof TesseractCore !== 'undefined' ? TesseractCore : self.TesseractCore;\n${workerJsText}`;
       const blob = new Blob([combinedWorker], { type: 'application/javascript' });
-      ocrWorkerBlobUrl = URL.createObjectURL(blob);
-
-      return await new Promise((resolve, reject) => {
-        let settled = false;
-        Tesseract.createWorker('eng', 1, {
-          workerPath: ocrWorkerBlobUrl,
-          workerBlobURL: false,
-          langPath: 'offline-ocr',
-          cacheMethod: 'none',
-          gzip: true,
-          errorHandler: (err) => {
-            if (!settled) { settled = true; reject(new Error(String(err))); }
-          },
-          logger: (m) => {
-            if (ocrProgressHandler && m) ocrProgressHandler(m);
-          }
-        }).then((w) => {
-          if (!settled) { settled = true; resolve(w); }
-        }).catch((err) => {
-          if (!settled) { settled = true; reject(err); }
-        });
-      });
+      return URL.createObjectURL(blob);
     })();
     try {
-      return await ocrWorkerPromise;
+      return await ocrWorkerBlobUrlPromise;
     } catch (err) {
-      ocrWorkerPromise = null;
+      ocrWorkerBlobUrlPromise = null;
       throw err;
+    }
+  }
+
+  async function createSingleOcrWorker(workerUrl) {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      Tesseract.createWorker('eng', 1, {
+        workerPath: workerUrl,
+        workerBlobURL: false,
+        langPath: 'offline-ocr',
+        cacheMethod: 'none',
+        gzip: true,
+        errorHandler: (err) => {
+          if (!settled) { settled = true; reject(new Error(String(err))); }
+        }
+      }).then((w) => {
+        if (!settled) { settled = true; resolve(w); }
+      }).catch((err) => {
+        if (!settled) { settled = true; reject(err); }
+      });
+    });
+  }
+
+  async function getOcrWorkerPool(desiredSize) {
+    const target = Math.max(1, Math.min(4, desiredSize));
+    const workerUrl = await getOcrWorkerBlobUrl();
+    while (ocrWorkerPool.length < target) {
+      ocrWorkerPool.push(createSingleOcrWorker(workerUrl));
+    }
+    try {
+      return await Promise.all(ocrWorkerPool.slice(0, target));
+    } catch (err) {
+      ocrWorkerPool.length = 0;
+      throw err;
+    }
+  }
+
+  async function hasPageRasterImage(page) {
+    try {
+      const opList = await page.getOperatorList();
+      const OPS = (typeof pdfjsLib !== 'undefined' && pdfjsLib.OPS) ? pdfjsLib.OPS : {};
+      const imgOps = new Set([
+        OPS.paintImageXObject ?? 85,
+        OPS.paintInlineImageXObject ?? 86,
+        OPS.paintImageMaskXObject ?? 83,
+        OPS.paintImageXObjectRepeat ?? 88,
+        OPS.paintInlineImageXObjectGroup ?? 87,
+        OPS.paintImageMaskXObjectGroup ?? 84
+      ]);
+      const fnArr = opList?.fnArray || [];
+      for (let i = 0; i < fnArr.length; i++) {
+        if (imgOps.has(fnArr[i])) return true;
+      }
+      return false;
+    } catch (_) {
+      return true;
     }
   }
 
@@ -289,6 +324,7 @@ globalThis.fetch = self.fetch;
     const blackPt = Math.min(115, pDark);
     const whitePt = Math.max(blackPt + 30, Math.round(pLight * 0.93));
     const span = whitePt - blackPt;
+    let inkPixels = 0;
 
     for (let p = 0; p < total; p++) {
       const v = lum[p];
@@ -297,6 +333,12 @@ globalThis.fetch = self.fetch;
       else if (v >= whitePt) stretched = 255;
       else stretched = Math.round(((v - blackPt) * 255) / span);
       lum[p] = stretched;
+      if (stretched < 160) inkPixels++;
+    }
+
+    // Skip near-empty pages (e.g. blank dividers or thin borders with < 0.15% dark pixels)
+    if (inkPixels / total < 0.0015) {
+      return false;
     }
 
     // Remove isolated 1px scan speckles while keeping all characters intact
@@ -329,10 +371,47 @@ globalThis.fetch = self.fetch;
     return true;
   }
 
-  async function ocrPdfPageToTextContent(page, baseViewport, pageNumber, totalPages, docName, onProgress) {
+  function tesseractResultToTextContent(res, renderScale, pageHeight) {
+    const invScale = 1 / renderScale;
+    const items = [];
+    const blocks = Array.isArray(res?.data?.blocks) ? res.data.blocks : [];
+    for (const blk of blocks) {
+      for (const para of (blk.paragraphs || [])) {
+        for (const line of (para.lines || [])) {
+          for (const w of (line.words || [])) {
+            const txt = (w.text || '').trim();
+            if (!txt || !w.bbox) continue;
+            if (txt.length === 1 && (w.confidence || 0) < 35 && /^[,.'`~*·•\-]$/.test(txt)) continue;
+            if (line.words.length === 1 && txt.length === 1 && (w.confidence || 0) < 75 && /^[,.'`~*·•\-:;|\[\](){}!?]$/.test(txt)) continue;
+            const x = w.bbox.x0 * invScale;
+            const wPt = Math.max(2, (w.bbox.x1 - w.bbox.x0) * invScale);
+            const hPt = Math.max(6, (w.bbox.y1 - w.bbox.y0) * invScale);
+            const y = pageHeight - (w.bbox.y1 * invScale);
+            items.push({
+              str: txt,
+              width: wPt,
+              height: hPt,
+              transform: [hPt, 0, 0, hPt, x, y]
+            });
+          }
+        }
+      }
+    }
+
+    if (!items.length && res?.data?.text && res.data.text.trim()) {
+      const rawLines = res.data.text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      rawLines.forEach((ln, idx) => {
+        const y = Math.max(20, pageHeight - 40 - idx * 14);
+        items.push({ str: ln, width: ln.length * 5, height: 10, transform: [10, 0, 0, 10, 40, y] });
+      });
+    }
+    return { items };
+  }
+
+  async function ocrPdfPageWithWorker(worker, page, baseViewport) {
     const pageWidth = baseViewport?.width || 595;
     const pageHeight = baseViewport?.height || 842;
-    const renderScale = Math.min(2.6, Math.max(1.85, 2000 / Math.max(1, Math.max(pageWidth, pageHeight))));
+    const renderScale = Math.min(2.2, Math.max(1.45, 1550 / Math.max(1, Math.max(pageWidth, pageHeight))));
     const vp = page.getViewport({ scale: renderScale });
 
     const canvas = document.createElement('canvas');
@@ -350,56 +429,16 @@ globalThis.fetch = self.fetch;
       return { items: [] };
     }
 
-    if (onProgress) onProgress(docName, pageNumber, totalPages, 'Loading Offline OCR...');
-    ocrProgressHandler = (m) => {
-      if (!onProgress || !m) return;
-      if (m.status === 'recognizing text') {
-        const pct = Math.round((m.progress || 0) * 100);
-        onProgress(docName, pageNumber, totalPages, `OCR ${pct}%`);
-      } else if (m.status) {
-        onProgress(docName, pageNumber, totalPages, m.status);
-      }
-    };
-
     try {
-      const worker = await getOcrWorker();
-      const res = await worker.recognize(canvas, { rotateAuto: true }, { text: true, blocks: true });
-      const invScale = 1 / renderScale;
-      const items = [];
-      const blocks = Array.isArray(res?.data?.blocks) ? res.data.blocks : [];
-      for (const blk of blocks) {
-        for (const para of (blk.paragraphs || [])) {
-          for (const line of (para.lines || [])) {
-            for (const w of (line.words || [])) {
-              const txt = (w.text || '').trim();
-              if (!txt || !w.bbox) continue;
-              if (txt.length === 1 && (w.confidence || 0) < 35 && /^[,.'`~*·•\-]$/.test(txt)) continue;
-              if (line.words.length === 1 && txt.length === 1 && (w.confidence || 0) < 75 && /^[,.'`~*·•\-:;|\[\](){}!?]$/.test(txt)) continue;
-              const x = w.bbox.x0 * invScale;
-              const wPt = Math.max(2, (w.bbox.x1 - w.bbox.x0) * invScale);
-              const hPt = Math.max(6, (w.bbox.y1 - w.bbox.y0) * invScale);
-              const y = pageHeight - (w.bbox.y1 * invScale);
-              items.push({
-                str: txt,
-                width: wPt,
-                height: hPt,
-                transform: [hPt, 0, 0, hPt, x, y]
-              });
-            }
-          }
-        }
+      let res = await worker.recognize(canvas, {}, { text: true, blocks: true });
+      let textContent = tesseractResultToTextContent(res, renderScale, pageHeight);
+      // Fallback auto-rotation only when initial pass yields weak/sparse OCR (saves ~35% CPU on normal upright pages)
+      if ((res?.data?.confidence || 0) < 55 && textContent.items.length < 10) {
+        res = await worker.recognize(canvas, { rotateAuto: true }, { text: true, blocks: true });
+        textContent = tesseractResultToTextContent(res, renderScale, pageHeight);
       }
-
-      if (!items.length && res?.data?.text && res.data.text.trim()) {
-        const rawLines = res.data.text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-        rawLines.forEach((ln, idx) => {
-          const y = Math.max(20, pageHeight - 40 - idx * 14);
-          items.push({ str: ln, width: ln.length * 5, height: 10, transform: [10, 0, 0, 10, 40, y] });
-        });
-      }
-      return { items };
+      return textContent;
     } finally {
-      ocrProgressHandler = null;
       canvas.width = 0;
       canvas.height = 0;
     }
@@ -871,9 +910,11 @@ globalThis.fetch = self.fetch;
     const docName = file.name;
     const chunks = [];
 
-    // Pass 1: Extract sorted lines + Y-coordinates across all pages to detect repeating headers/footers
+    // Pass 1A: Fast digital text extraction across all pages (no OCR yet)
     const rawPages = [];
     const marginPatternPages = new Map();
+    const sparseImageCandidates = [];
+    let digitalPagesCount = 0;
     let ocrPagesCount = 0;
 
     for (let pageNumber = 1; pageNumber <= numPages; pageNumber++) {
@@ -882,19 +923,63 @@ globalThis.fetch = self.fetch;
       const viewport = page.getViewport({ scale: 1.0 });
       const pageHeight = viewport?.height || 842;
       const textContent = await page.getTextContent();
-      let lineObjs = extractSortedLinesFromTextContent(textContent);
+      const lineObjs = extractSortedLinesFromTextContent(textContent);
       const embeddedChars = lineObjs.reduce((acc, l) => acc + l.text.replace(/\s+/g, '').length, 0);
 
-      // Automatic Offline OCR fallback when page is a scanned image without embedded text
-      if (embeddedChars < 25) {
-        const ocrTextContent = await ocrPdfPageToTextContent(page, viewport, pageNumber, numPages, docName, onProgress);
-        const ocrLines = extractSortedLinesFromTextContent(ocrTextContent);
-        if (ocrLines.length > 0) {
-          lineObjs = ocrLines;
-          ocrPagesCount++;
-        }
+      if (embeddedChars >= 12) {
+        digitalPagesCount++;
+      } else if (await hasPageRasterImage(page)) {
+        sparseImageCandidates.push({ pageIdx: rawPages.length, pageNumber, page, viewport, embeddedChars });
       }
+      rawPages.push({ pageNumber, pageHeight, lineObjs });
+    }
 
+    // Pass 1B: Run parallel OCR only on genuine image-only scanned pages (skip decorative cover/divider sheets in digital PDFs)
+    const mostlyDigital = numPages >= 5 && (digitalPagesCount / numPages) >= 0.70;
+    const ocrTargets = mostlyDigital
+      ? sparseImageCandidates.filter(c => c.embeddedChars === 0)
+      : sparseImageCandidates;
+
+    if (ocrTargets.length > 0 && !ocrSkipRequested) {
+      const skipBtn = document.getElementById('skipOcrBtn');
+      if (skipBtn) {
+        skipBtn.style.display = 'inline-flex';
+        skipBtn.disabled = false;
+      }
+      const hwCores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4;
+      const poolSize = Math.min(ocrTargets.length, Math.min(4, Math.max(2, Math.floor(hwCores / 2))));
+      if (onProgress) onProgress(docName, 0, ocrTargets.length, `Starting ${poolSize} parallel OCR workers...`);
+      const workers = await getOcrWorkerPool(poolSize);
+
+      let cursor = 0;
+      let finished = 0;
+      const runWorkerQueue = async (worker) => {
+        while (!ocrSkipRequested) {
+          const idx = cursor++;
+          if (idx >= ocrTargets.length) break;
+          const cand = ocrTargets[idx];
+          const ocrTextContent = await ocrPdfPageWithWorker(worker, cand.page, cand.viewport);
+          const ocrLines = extractSortedLinesFromTextContent(ocrTextContent);
+          if (ocrLines.length > 0) {
+            rawPages[cand.pageIdx].lineObjs = ocrLines;
+            ocrPagesCount++;
+          }
+          finished++;
+          if (onProgress) {
+            onProgress(docName, finished, ocrTargets.length, `Parallel OCR (${workers.length} workers): ${finished}/${ocrTargets.length}`);
+          }
+        }
+      };
+
+      try {
+        await Promise.all(workers.map(w => runWorkerQueue(w)));
+      } finally {
+        if (skipBtn) skipBtn.style.display = 'none';
+      }
+    }
+
+    for (const pg of rawPages) {
+      const { pageNumber, pageHeight, lineObjs } = pg;
       for (let idx = 0; idx < lineObjs.length; idx++) {
         const lo = lineObjs[idx];
         const yRatio = lo.y / pageHeight;
@@ -907,7 +992,6 @@ globalThis.fetch = self.fetch;
           }
         }
       }
-      rawPages.push({ pageNumber, pageHeight, lineObjs });
     }
 
     const minRepeatPages = numPages >= 4 ? 3 : (numPages >= 2 ? 2 : 999);
@@ -3909,16 +3993,19 @@ globalThis.fetch = self.fetch;
     const pct = document.getElementById('parseProgressPct');
     const fill = document.getElementById('parseProgressFill');
     box.classList.add('active');
+    ocrSkipRequested = false;
 
     let totalNewChunks = 0;
     let totalOcrPages = 0;
     try {
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
+        ocrSkipRequested = false;
         const file = files[fIdx];
         const result = await parsePdfFile(file, proj.id, (name, page, total, statusNote) => {
           const percent = Math.round((page / Math.max(1, total)) * 100);
-          const noteSuffix = statusNote ? ` (${statusNote})` : '';
-          txt.textContent = `[${fIdx + 1}/${files.length}] ${name} — Page ${page} / ${total}${noteSuffix}`;
+          txt.textContent = statusNote
+            ? `[${fIdx + 1}/${files.length}] ${name} — ${statusNote}`
+            : `[${fIdx + 1}/${files.length}] ${name} — Page ${page} / ${total}`;
           pct.textContent = `${percent}%`;
           fill.style.width = `${percent}%`;
         });
@@ -3939,12 +4026,23 @@ globalThis.fetch = self.fetch;
       console.error(err);
       alert(`PDF parsing error: ${err.message}`);
     } finally {
+      ocrSkipRequested = false;
+      const skipBtn = document.getElementById('skipOcrBtn');
+      if (skipBtn) skipBtn.style.display = 'none';
       box.classList.remove('active');
       fill.style.width = '0%';
     }
   }
 
   function wireEvents() {
+    const skipOcrBtn = document.getElementById('skipOcrBtn');
+    if (skipOcrBtn) {
+      skipOcrBtn.addEventListener('click', () => {
+        ocrSkipRequested = true;
+        skipOcrBtn.disabled = true;
+        showToast('Finishing current OCR pages and skipping remaining scans...');
+      });
+    }
     // Dropzone & PDF upload
     const dropzone = document.getElementById('pdfDropzone');
     const pdfInput = document.getElementById('pdfFileInput');

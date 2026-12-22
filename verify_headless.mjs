@@ -447,11 +447,14 @@ try {
   await cdp.send('DOM.setFileInputFiles', { nodeId: inp2.nodeId, files: [TEST_NTPC_PDF] });
   for (let i = 0; i < 40; i++) {
     const cnt = await cdp.eval(`window.__ClauseFinder.getState().chunks.filter(c => c.doc_name === 'test_ntpc_spec.pdf').length`);
-    if (cnt >= 5) break;
+    if (cnt >= 6) break;
     await sleep(200);
   }
   const ntpcCheck = await cdp.eval(`(() => {
-    const ntpcChunks = window.__ClauseFinder.getState().chunks.filter(c => c.doc_name === 'test_ntpc_spec.pdf');
+    const st = window.__ClauseFinder.getState();
+    const proj = st.projects.find(p => p.id === st.currentProjectId);
+    const docsOcrCounts = (proj?.docs || []).map(d => ({ name: d.name, ocrPagesCount: d.ocrPagesCount || 0 }));
+    const ntpcChunks = st.chunks.filter(c => c.doc_name === 'test_ntpc_spec.pdf');
     document.querySelector('[data-mode="smart"]').click();
     document.getElementById('searchInput').value = 'E350';
     document.getElementById('searchBtn').click();
@@ -473,6 +476,7 @@ try {
     ]);
 
     return {
+      docsOcrCounts,
       chunkCount: ntpcChunks.length,
       footerPages: ntpcChunks.map(c => c.footer_page),
       hasBoilerplate: ntpcChunks.some(c => /PATRATU|BID DOC NO|EPC PACKAGE|SUB-SECTION-D-|15 OF 340/i.test(c.text)),
@@ -484,6 +488,7 @@ try {
   })()`);
   console.log('NTPC header/footer cleanup check:', ntpcCheck);
   if (
+    ntpcCheck.docsOcrCounts.some(d => d.ocrPagesCount !== 0) ||
     ntpcCheck.hasBoilerplate ||
     !ntpcCheck.footerPages.includes('179 of 340') ||
     !ntpcCheck.footerPages.includes('15 of 340') ||
@@ -671,6 +676,7 @@ try {
     const origErr = console.error;
     console.error = (...a) => { window.__cfLogs.push('ERR: ' + a.map(String).join(' ')); origErr(...a); };
   })()`);
+  const tOcrStart = Date.now();
   const doc3 = await cdp.send('DOM.getDocument');
   const inp3 = await cdp.send('DOM.querySelector', { nodeId: doc3.root.nodeId, selector: '#pdfFileInput' });
   await cdp.send('DOM.setFileInputFiles', { nodeId: inp3.nodeId, files: [TEST_SCANNED_PDF] });
@@ -690,8 +696,9 @@ try {
       console.log('Scanned PDF progress/logs:', status);
       if (status.logs.length > 0) break;
     }
-    await sleep(500);
+    await sleep(300);
   }
+  const ocrElapsedMs = Date.now() - tOcrStart;
   const scannedCheck = await cdp.eval(`(() => {
     const st = window.__ClauseFinder.getState();
     const proj = st.projects.find(p => p.id === st.currentProjectId);
@@ -705,6 +712,8 @@ try {
     document.getElementById('searchBtn').click();
     const tblHitText = st.lastResults[0]?.chunk?.text || '';
     return {
+      ocrElapsedMs: ${0},
+      hasSkipOcrBtn: Boolean(document.getElementById('skipOcrBtn')),
       ocrPagesCount: docMeta?.ocrPagesCount || 0,
       chunkCount: scChunks.length,
       clauses: scChunks.map(c => c.clause_number),
@@ -713,6 +722,7 @@ try {
       tblHitText
     };
   })()`);
+  scannedCheck.ocrElapsedMs = ocrElapsedMs;
   console.log('Scanned PDF Offline OCR check:', scannedCheck);
   if (
     scannedCheck.ocrPagesCount !== 2 ||

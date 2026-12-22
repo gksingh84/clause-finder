@@ -335,6 +335,10 @@ def create_ntpc_header_test_pdf(out_path: Path) -> None:
             p.insert_text((50, 780), f"EPC PACKAGE FOR  TECHNICAL SPECIFICATION  {subsec}  PAGE", fontsize=8)
             p.insert_text((50, 794), f"PATRATU SUPER THERMAL POWER  SECTION-VI, PART-B  CIVIL WORKS  {footer_pg}", fontsize=8)
 
+    # Extra sparse vector divider page (no raster image, <12 chars) — must NOT trigger OCR
+    p_div = doc.new_page(width=595, height=842)
+    p_div.insert_text((250, 420), "PART-C", fontsize=14, fontname="hebo")
+
     doc.save(out_path)
     doc.close()
     print(f"Generated {out_path} ({out_path.stat().st_size:,} bytes, {len(pages_data)} pages)")
